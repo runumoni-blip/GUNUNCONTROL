@@ -3356,7 +3356,7 @@
                     if (EXTRA_TOOLS[type]) piece = EXTRA_TOOLS[type](g, T) || piece;
                     break;
             }
-            return { obj: g, half: piece.half, center: piece.center, mass: piece.mass, surface: piece.surface, sphere: piece.sphere || 0, bouncy: !!piece.bouncy };
+            return { obj: g, half: piece.half, center: piece.center, mass: piece.mass, surface: piece.surface, sphere: piece.sphere || 0, bouncy: !!piece.bouncy, parts: piece.parts || null };
         }
 
         /* ============================================================================
@@ -4409,7 +4409,10 @@
                 const s = obj.scale.x;
                 const wq = obj.quaternion;
                 const centerW = info.center.clone().multiplyScalar(s).applyQuaternion(wq).add(obj.position);
-                const shapes = info.sphere ? [shapeSphere(info.sphere * s)] : [shapeBox(info.half.x * 2 * s, info.half.y * 2 * s, info.half.z * 2 * s)];
+                // Big machines (mower, vacuum) collide as their real parts, not as one box full of air
+                const c = info.center;
+                const shapes = info.parts ? info.parts.map(([w, h, d, x, y, z]) => shapeBox(w * s, h * s, d * s, (x - c.x) * s, (y - c.y) * s, (z - c.z) * s))
+                    : info.sphere ? [shapeSphere(info.sphere * s)] : [shapeBox(info.half.x * 2 * s, info.half.y * 2 * s, info.half.z * 2 * s)];
                 const body = makeBody({
                     mass: info.mass, shapes, position: centerW, quaternion: wq, material: info.bouncy ? PMAT.bouncy : PMAT.prop,
                     group: GROUP.DEBRIS, mask: GROUP.STATIC | GROUP.PROP | GROUP.RAG, sleepy: false, angularDamping: 0.2
@@ -5851,7 +5854,8 @@
                 g.add(mk(roundBoxGeo(0.26, 0.42, 0.2, 0.08), body, 0, 0.36, -0.03, -0.25, 0, 0));
                 g.add(mk(new THREE.CylinderGeometry(0.016, 0.016, 0.6, 8), T.steel, 0, 0.8, -0.14, -0.3, 0, 0));
                 g.add(mk(cylX(0.022, 0.022, 0.18, 8), stdMat(0x111827), 0, 1.08, -0.23));
-                return { half: new THREE.Vector3(0.21, 0.55, 0.16), center: new THREE.Vector3(0, 0.55, -0.05), mass: 1.5, surface: 'plastic' };
+                const parts = [[0.42, 0.1, 0.28, 0, 0.05, 0.02], [0.26, 0.42, 0.2, 0, 0.36, -0.03], [0.05, 0.56, 0.05, 0, 0.82, -0.15]];
+                return { half: new THREE.Vector3(0.21, 0.55, 0.16), center: new THREE.Vector3(0, 0.3, -0.03), mass: 1.5, surface: 'plastic', parts };
             },
             mower(g, T) {
                 const deck = stdMat(randPick([0xdc2626, 0x16a34a, 0xf59e0b]), { roughness: 0.35, metalness: 0.2 });
@@ -5860,7 +5864,9 @@
                 [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(cylX(0.075, 0.075, 0.05, 12), stdMat(0x111111, { roughness: 0.9 }), a * 0.33, 0.075, b * 0.22)));
                 [-1, 1].forEach((s) => g.add(mk(new THREE.CylinderGeometry(0.016, 0.016, 0.92, 8), T.steel, s * 0.24, 0.735, -0.335, -0.26, 0, 0)));
                 g.add(mk(cylX(0.024, 0.024, 0.6, 8), stdMat(0x111827), 0, 1.17, -0.45));
-                return { half: new THREE.Vector3(0.33, 0.45, 0.4), center: new THREE.Vector3(0, 0.4, -0.1), mass: 3.5, surface: 'metal' };
+                const parts = [[0.68, 0.29, 0.56, 0, 0.145, 0], [0.26, 0.16, 0.26, 0, 0.36, -0.04]];
+                [[0.5, -0.27], [0.75, -0.34], [1.0, -0.4], [1.17, -0.45]].forEach(([y, z]) => parts.push([0.52, 0.05, 0.05, 0, y, z]));
+                return { half: new THREE.Vector3(0.33, 0.45, 0.4), center: new THREE.Vector3(0, 0.25, -0.05), mass: 3.5, surface: 'metal', parts };
             },
             hoop(g) {
                 const ring = mk(new THREE.TorusGeometry(0.5, 0.022, 8, 40), stdMat(0xffffff, { map: Tex.stripes(randPick([0xf43f5e, 0x8b5cf6, 0x06b6d4]), 0xfacc15, 12, true), roughness: 0.35 }), 0, 0, 0, Math.PI / 2, 0, 0);
