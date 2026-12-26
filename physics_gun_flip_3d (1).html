@@ -761,6 +761,25 @@
                     return Math.tanh(v * 1.4) * 0.7;
                 });
 
+                // Water splash: a burst of filtered noise with bubbly gurgles
+                B.splash = this.makeBuffer(0.7, (t, s) => {
+                    if (s.lp === undefined) {
+                        s.lp = 0;
+                        s.hp = 0;
+                        s.bub = [];
+                        for (let k = 0; k < 9; k++) s.bub.push([0.04 + Math.random() * 0.35, 380 + Math.random() * 900, 0.02 + Math.random() * 0.04]);
+                    }
+                    const w = Math.random() * 2 - 1;
+                    s.lp += 0.18 * (w - s.lp);
+                    s.hp = w - s.lp;
+                    let v = s.lp * Math.exp(-t / 0.16) * 2.2 + s.hp * Math.exp(-t / 0.05) * 0.7;
+                    for (let k = 0; k < s.bub.length; k++) {
+                        const b = s.bub[k], bt = t - b[0];
+                        if (bt > 0) v += Math.sin(2 * Math.PI * b[1] * (1 + bt * 3) * bt) * Math.exp(-bt / b[2]) * 0.35;
+                    }
+                    return Math.tanh(v * 1.3) * 0.7;
+                });
+
                 // Coin clink
                 B.clink = this.makeBuffer(0.25, (t) => {
                     const w = Math.random() * 2 - 1;
@@ -856,6 +875,11 @@
             // Compatibility aliases used by the bullet / prop code
             playBulletHit(surfaceType = 'body') { this.playImpact(surfaceType === 'asset' ? 'wood' : surfaceType); }
             playEnemyHit() { this.playImpact('body'); }
+
+            playSplash(intensity = 0.5, x = 0) {
+                if (!this.throttle('splash', 90)) return;
+                this.playBuffer('splash', { rate: 0.8 + Math.random() * 0.35, gain: clamp(0.25 + intensity * 0.5, 0.15, 0.85), wet: 0.3, pan: SoundEngine.panFor(x) });
+            }
 
             playGlassBreak(x = 0) {
                 this.playBuffer('glass', { rate: 0.92 + Math.random() * 0.16, gain: 0.95, wet: 0.3, pan: SoundEngine.panFor(x) });
@@ -3065,8 +3089,36 @@
             const pink = stdMat(0xff2e88, { roughness: 0.35 });
             g.add(mk(new THREE.TorusGeometry(0.125, 0.014, 8, 22, Math.PI), dark, 0, 0.18, 0));
             [-1, 1].forEach((s) => g.add(mk(new THREE.CylinderGeometry(0.052, 0.052, 0.045, 18), pink, s * 0.118, 0.17, 0, 0, 0, Math.PI / 2)));
+            g.position.y = -0.16;
             return { obj: g, half: new THREE.Vector3(0.16, 0.1, 0.06), center: new THREE.Vector3(0, 0.22, 0), mass: 0.15, surface: 'plastic' };
         }
+
+        // Cool sunglasses for the sunbathers
+        function buildSunglasses() {
+            const g = new THREE.Group();
+            const frame = stdMat(0x111827, { roughness: 0.3, metalness: 0.4 });
+            const lens = stdMat(0x0f172a, { roughness: 0.05, metalness: 0.6, envMapIntensity: 1.4 });
+            [-1, 1].forEach((s) => {
+                const l = mk(new THREE.CylinderGeometry(0.045, 0.045, 0.012, 20), lens, s * 0.052, 0.045, 0.128, Math.PI / 2, 0, 0);
+                l.scale.set(1.15, 1, 0.85);
+                g.add(l);
+            });
+            g.add(mk(new THREE.BoxGeometry(0.04, 0.01, 0.01), frame, 0, 0.05, 0.13));
+            [-1, 1].forEach((s) => g.add(mk(new THREE.BoxGeometry(0.008, 0.01, 0.12), frame, s * 0.105, 0.05, 0.075)));
+            return { obj: g, half: new THREE.Vector3(0.11, 0.03, 0.07), center: new THREE.Vector3(0, 0.05, 0.1), mass: 0.05, surface: 'plastic' };
+        }
+
+        // Frilly shower cap for the shower and the bath
+        function buildShowerCap() {
+            const g = new THREE.Group();
+            const cap = new THREE.SphereGeometry(0.15, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
+            cap.scale(0.95, 0.85, 1.0);
+            g.add(mk(cap, stdMat(0xf472b6, { roughness: 0.5 }), 0, 0.03, -0.01));
+            g.add(mk(new THREE.TorusGeometry(0.135, 0.018, 8, 26), stdMat(0xfbcfe8, { roughness: 0.6 }), 0, 0.045, -0.01, Math.PI / 2, 0, 0));
+            return { obj: g, half: new THREE.Vector3(0.15, 0.08, 0.15), center: new THREE.Vector3(0, 0.08, 0), mass: 0.05, surface: 'soft' };
+        }
+
+        const HATS = { headphones: buildHeadphones, sunglasses: buildSunglasses, showerCap: buildShowerCap };
 
         /* ---------- Work tools (each becomes a physics body when dropped) ---------- */
         const toolMats = () => ({
@@ -3295,6 +3347,7 @@
                     break;
                 }
                 default:
+                    if (EXTRA_TOOLS[type]) piece = EXTRA_TOOLS[type](g, T) || piece;
                     break;
             }
             return { obj: g, half: piece.half, center: piece.center, mass: piece.mass, surface: piece.surface, sphere: piece.sphere || 0, bouncy: !!piece.bouncy };
@@ -3589,7 +3642,7 @@
                 P.elR = -0.4;
                 P.shL = [0.05, 0, -0.12];
                 P.nx = 0.3;
-                if (tilt > 0.7 && Math.random() < 0.25 && m.toolObj) {
+                if (tilt > 0.7 && Math.random() < 0.25 && m.toolObj && !m.sampling) {
                     const p = m.toolObj.localToWorld(new THREE.Vector3(0, -0.15, 0.46));
                     particles.spawn({ pos: p, color: 0x7dd3fc, size: 0.05, life: 0.5, vel: new THREE.Vector3((Math.random() - 0.5) * 0.4, -0.5, (Math.random() - 0.5) * 0.4), gravity: -9, opacity: 0.85 });
                 }
@@ -3638,6 +3691,10 @@
                 this.scale = (this.app.scale || 1) * (cfg.scaleMul || 1) * CHAR_SIZE;
                 this.support = cfg.support || null;
                 this.walk = this.task.walk && cfg.walkRange ? { min: cfg.walkRange[0], max: cfg.walkRange[1], dir: Math.random() > 0.5 ? 1 : -1, speed: this.task.walk } : null;
+                // Climbers go up and down their ladder / wall, resting a moment at each end
+                this.climb = this.task.climb && cfg.climbRange ? { min: cfg.climbRange[0], max: cfg.climbRange[1], dir: 1, speed: this.task.climb, rest: 0 } : null;
+                this.climbPhase = 0;
+                this.station = cfg.station || null;
                 this.facing = cfg.facing !== undefined ? cfg.facing : -0.35;
                 this.linkedBody = cfg.linkedBody || null;
                 this.linkedBase = this.linkedBody ? this.linkedBody.position.clone() : null;
@@ -3677,17 +3734,33 @@
                 this.build();
                 this.buildTools();
                 levelRoot.add(this.root);
+                if (this.task.setup) this.task.setup(this);
 
                 // Generous invisible hit capsule (bullet first hits this, then the exact body part is found)
                 const hitMat = new THREE.MeshBasicMaterial({ visible: false });
-                this.hitbox = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 2.2, 10), hitMat);
-                this.hitbox.position.y = 1.1;
+                this.hitSeg = null;
+                if (this.task.hit) {
+                    // Seated / lying / swimming men get a capsule along their actual body
+                    const a = new THREE.Vector3().fromArray(this.task.hit[0]), b = new THREE.Vector3().fromArray(this.task.hit[1]);
+                    this.hitSeg = [a, b];
+                    this.hitbox = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, a.distanceTo(b) + 0.5, 10), hitMat);
+                    this.hitbox.position.copy(a).add(b).multiplyScalar(0.5);
+                    this.hitbox.quaternion.setFromUnitVectors(UP, b.clone().sub(a).normalize());
+                } else {
+                    this.hitbox = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 2.2, 10), hitMat);
+                    this.hitbox.position.y = 1.1;
+                }
                 this.root.add(this.hitbox);
                 registerHittable(this.hitbox, this, { isHitbox: true });
                 if (this.support) {
                     const b = this.support.body;
                     this.support.startY = cfg.position.y;
                     this.support.local = b.pointToLocalFrame(cVec(cfg.position));
+                    // Riders (car, bike, boat…) also turn with their vehicle
+                    if (this.support.ride) {
+                        const bq = new THREE.Quaternion(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w);
+                        this.support.localQ = bq.invert().multiply(this.root.quaternion);
+                    }
                 }
                 this.P = this.newPose();
                 this.update(0, null, []);
@@ -3851,9 +3924,8 @@
                 this.sweatDrop.visible = false;
                 skull.add(this.sweatDrop);
 
-                if (this.task.hat === 'headphones') {
-                    this.hat = buildHeadphones();
-                    this.hat.obj.position.y = -0.16;
+                if (HATS[this.task.hat]) {
+                    this.hat = HATS[this.task.hat]();
                     skull.add(this.hat.obj);
                 }
             }
@@ -3945,6 +4017,10 @@
                 if (this.task.tool === 'book' || this.task.tool === 'clipboard' || this.task.tool === 'map') {
                     this.toolObj.rotateX(-0.9);
                     this.toolObj.position.add(new THREE.Vector3(0, 0.08, 0.05));
+                } else if (this.task.spread) {
+                    // Newspaper, game console…: tilt and offset given by the task
+                    this.toolObj.rotateX(this.task.spread[0]);
+                    this.toolObj.position.add(new THREE.Vector3(0, this.task.spread[1], this.task.spread[2]));
                 }
             }
 
@@ -3998,7 +4074,7 @@
                     e.target.set(tx, ty);
                     e.holder.scale.setScalar(bulge);
                     e.pupil.scale.setScalar(clamp(1.0 - this.fearLevel * 0.28 + Math.sin(this.animTime * 45) * 0.04 * this.fearLevel, 0.6, 1.1));
-                    e.lid.rotation.x = lerp(-1.5, 1.5, this.blinkProgress);
+                    e.lid.rotation.x = lerp(-1.5, 1.5, this.task.sleepy && this.fearLevel < 0.8 ? 1 : this.blinkProgress);
                 });
 
                 this.blinkTimer -= dt;
@@ -4106,17 +4182,37 @@
                 if (this.support && this.support.body.mass > 0) {
                     const p = this.support.body.pointToWorldFrame(this.support.local);
                     this.root.position.set(p.x, p.y, p.z);
+                    if (this.support.ride) {
+                        const q = this.support.body.quaternion;
+                        this.root.quaternion.set(q.x, q.y, q.z, q.w).multiply(this.support.localQ);
+                    }
                 }
                 if (this.walk) {
                     this.root.position.x += this.walk.dir * this.walk.speed * dt;
                     if (this.root.position.x > this.walk.max) this.walk.dir = -1;
                     if (this.root.position.x < this.walk.min) this.walk.dir = 1;
-                    const targetYaw = this.walk.dir > 0 ? 1.15 : -1.15;
-                    this.root.rotation.y += (targetYaw - this.root.rotation.y) * Math.min(1, dt * 5);
+                    const targetYaw = (this.walk.dir > 0 ? 1 : -1) * (this.task.walkYaw || 1.15);
+                    this.root.rotation.y += (targetYaw - this.root.rotation.y) * Math.min(1, dt * (this.task.walkTurn || 5));
                     this.walkPhase += dt * this.walk.speed * 6.5 / CHAR_SIZE;
                 }
+                if (this.climb) {
+                    const c = this.climb;
+                    if (c.rest > 0) {
+                        c.rest -= dt;
+                    } else {
+                        this.root.position.y += c.dir * c.speed * dt;
+                        this.climbPhase += c.dir * dt * c.speed * 9 / CHAR_SIZE;
+                        if ((c.dir > 0 && this.root.position.y >= c.max) || (c.dir < 0 && this.root.position.y <= c.min)) {
+                            this.root.position.y = c.dir > 0 ? c.max : c.min;
+                            c.dir = -c.dir;
+                            c.rest = 0.8 + Math.random() * 0.9;
+                        }
+                    }
+                }
 
+                if (this.task.move) this.task.move(this, dt);
                 this.workPose(this.animTime, this.walkPhase);
+                if (this.task.tick) this.task.tick(this, dt);
                 this.updateFace(dt, gunObj, activeBullets);
                 this.updateGoogly(dt);
                 this.updateSoft(dt);
@@ -4140,6 +4236,7 @@
                 const body = this.support.body;
                 if (body.mass === 0) return false;
                 const up = body.quaternion.vmult(new CANNON.Vec3(0, 1, 0));
+                if (this.support.ride) return up.y < 0.6;
                 const speed = body.velocity.length();
                 return up.y < 0.8 || this.root.position.y < this.support.startY - 0.3 || speed > 3.2;
             }
@@ -4148,9 +4245,10 @@
             workPose(t, walkPhase) {
                 const P = this.P;
                 this.resetPose(P);
-                if (this.walk) walkLegs(P, walkPhase, 1);
+                const stepping = this.walk && !this.task.ownLegs;
+                if (stepping) walkLegs(P, walkPhase, 1);
                 this.task.anim(P, t, this);
-                if (this.walk && !this.task.tool) {
+                if (stepping && !this.task.tool) {
                     P.shL[0] = Math.sin(walkPhase) * 0.4;
                     P.shR[0] = -Math.sin(walkPhase) * 0.4;
                 }
@@ -4161,9 +4259,11 @@
             // The box his body and tool sweep through while he works (whole walk included), found by
             // playing his animation through, so the level layout can keep glass boxes and props clear of him
             workBox() {
+                this.sampling = true;
                 const box = new THREE.Box3();
-                const x0 = this.root.position.x, yaw0 = this.root.rotation.y;
-                const yaws = this.walk ? [-1.15, -0.6, 0, 0.6, 1.15] : [yaw0];
+                const x0 = this.root.position.x, y0 = this.root.position.y, yaw0 = this.root.rotation.y;
+                const wy = this.task.walkYaw || 1.15;
+                const yaws = this.walk ? [-wy, -wy / 2, 0, wy / 2, wy] : [yaw0];
                 const samples = this.walk ? 16 : 48;
                 yaws.forEach((yaw) => {
                     this.root.rotation.y = yaw;
@@ -4178,16 +4278,30 @@
                     box.min.x += this.walk.min - x0;
                     box.max.x += this.walk.max - x0;
                 }
+                if (this.climb) {
+                    box.min.y += this.climb.min - y0;
+                    box.max.y += this.climb.max - y0;
+                }
                 this.root.rotation.y = yaw0;
                 this.workPose(this.animTime, this.walkPhase);
+                this.sampling = false;
                 return box;
             }
 
             getHitCenter() {
+                if (this.hitSeg) {
+                    this.root.updateMatrixWorld(true);
+                    return this.root.localToWorld(this.hitSeg[0].clone().add(this.hitSeg[1]).multiplyScalar(0.5));
+                }
                 return new THREE.Vector3(this.root.position.x, this.root.position.y + 1.2 * this.scale, this.root.position.z);
             }
 
             capsuleDistance(p) {
+                if (this.hitSeg) {
+                    const a = this.root.localToWorld(this.hitSeg[0].clone()), b = this.root.localToWorld(this.hitSeg[1].clone());
+                    const ab = b.sub(a), t = clamp(new THREE.Vector3(p.x, p.y, p.z).sub(a).dot(ab) / Math.max(1e-6, ab.lengthSq()), 0, 1);
+                    return a.addScaledVector(ab, t).distanceTo(p);
+                }
                 const base = this.root.position;
                 const top = base.y + 2.05 * this.scale;
                 const cy = clamp(p.y, base.y + 0.2, top);
@@ -4201,6 +4315,7 @@
             }
 
             partFromHeight(y) {
+                if (this.hitSeg) return 'chest';
                 const rel = (y - this.root.position.y) / this.scale;
                 if (rel > 1.82) return 'head';
                 if (rel > 1.2) return Math.random() > 0.75 ? (Math.random() > 0.5 ? 'uArmL' : 'uArmR') : 'chest';
@@ -4261,6 +4376,7 @@
                 this.mouth.scale.set(0.95, 1.35, 1);
                 this.sweatDrop.visible = false;
                 if (this.fishLine) this.fishLine.visible = false;
+                if (this.task.release) this.task.release(this, dir);
 
                 const hitPoint = point || this.getHitCenter();
                 fx.dust(hitPoint, new THREE.Color(this.color).lerp(new THREE.Color(0xffffff), 0.5).getHex(), 6, 2.4, 0.3);
@@ -4328,6 +4444,7 @@
                     body.sleepSpeedLimit = 0.25;
                     body.sleepTimeLimit = 0.8;
                     body.manId = this.id;
+                    body.buoyancy = 1.5;  // cartoon men float high in pools and bathtubs
                     addLevelBody(body);
                     bodies[name] = body;
                 });
@@ -4568,10 +4685,11 @@
                 });
                 this.body = makeBody({
                     mass, shapes: spec.shapes, position: pos, quaternion: q,
-                    material: spec.bouncy ? PMAT.bouncy : (this.surface === 'ice' ? PMAT.ice : PMAT.prop),
-                    group: mass > 0 ? GROUP.PROP : GROUP.STATIC, mask: ALL_GROUPS,
+                    material: spec.material ? PMAT[spec.material] : (spec.bouncy ? PMAT.bouncy : (this.surface === 'ice' ? PMAT.ice : PMAT.prop)),
+                    group: mass > 0 ? GROUP.PROP : GROUP.STATIC, mask: spec.mask !== undefined ? spec.mask : ALL_GROUPS,
                     linearDamping: spec.linearDamping || 0.04, angularDamping: spec.angularDamping || 0.1
                 });
+                if (spec.buoyancy !== undefined) this.body.buoyancy = spec.buoyancy;
                 addLevelBody(this.body);
                 if (opts.kinematic) {
                     this.body.type = CANNON.Body.KINEMATIC;
@@ -4611,6 +4729,7 @@
             }
 
             update(dt) {
+                if (this.behavior) this.behavior(dt);
                 if (this.shakeTimer > 0) {
                     this.shakeTimer = Math.max(0, this.shakeTimer - dt);
                     const jolt = Math.sin(this.shakeTimer * 85) * (this.shakeTimer / 0.18) * 0.05;
@@ -5309,7 +5428,1564 @@
         }
 
         /* ============================================================================
-         * 14. TIME OF DAY, BACKDROPS & 16 LEVEL THEMES
+         * 12b. EVERYDAY ACTIVITIES: water with real buoyancy, rideable vehicles and the
+         *      set pieces (toilet, bathtub, pool, car, bike, climbing wall…) the men use
+         * ============================================================================ */
+
+        // Rolling wheels slide easily (a riderless car coasts on), crash mats swallow a fall,
+        // trampolines throw it back up
+        PMAT.wheel = new CANNON.Material('wheel');
+        PMAT.mat = new CANNON.Material('mat');
+        PMAT.tramp = new CANNON.Material('tramp');
+        [
+            ['wheel', 'ground', 0.08, 0.05], ['wheel', 'prop', 0.25, 0.1], ['wheel', 'rag', 0.45, 0.05],
+            ['mat', 'rag', 0.9, 0.0], ['mat', 'prop', 0.7, 0.05], ['mat', 'coin', 0.6, 0.1],
+            ['tramp', 'rag', 0.6, 0.82], ['tramp', 'prop', 0.5, 0.7], ['tramp', 'coin', 0.4, 0.6]
+        ].forEach(([a, b, f, rr]) => world.addContactMaterial(new CANNON.ContactMaterial(PMAT[a], PMAT[b], { friction: f, restitution: rr })));
+
+        Object.assign(Tex, {
+            newspaper() {
+                return this.get('newspaper', () => {
+                    const c = this.canvas(256, 192), x = c.getContext('2d');
+                    x.fillStyle = '#f5f1e6';
+                    x.fillRect(0, 0, 256, 192);
+                    x.fillStyle = '#111827';
+                    x.font = 'bold 32px Georgia, serif';
+                    x.textAlign = 'center';
+                    x.fillText('DAILY NEWS', 128, 36);
+                    x.fillRect(12, 44, 232, 3);
+                    x.font = 'bold 15px sans-serif';
+                    x.fillText('GUN FLIPS AROUND TOWN!', 128, 66);
+                    x.fillStyle = '#64748b';
+                    x.fillRect(16, 78, 92, 66);
+                    x.fillStyle = '#9ca3af';
+                    for (let i = 0; i < 8; i++) x.fillRect(118, 80 + i * 8, 122 - (i % 3) * 16, 3);
+                    for (let i = 0; i < 5; i++) x.fillRect(16, 154 + i * 7, 224 - (i % 2) * 34, 3);
+                    return c;
+                });
+            },
+            zz() {
+                return this.get('zz', () => {
+                    const c = this.canvas(64), x = c.getContext('2d');
+                    x.font = 'bold 54px Arial, sans-serif';
+                    x.textAlign = 'center';
+                    x.textBaseline = 'middle';
+                    x.lineWidth = 7;
+                    x.strokeStyle = '#1e1b4b';
+                    x.strokeText('Z', 32, 34);
+                    x.fillStyle = '#ffffff';
+                    x.fillText('Z', 32, 34);
+                    return c;
+                });
+            },
+            bubbles() {
+                return this.get('bubble', () => {
+                    const c = this.canvas(64), x = c.getContext('2d');
+                    const g = x.createRadialGradient(26, 24, 2, 32, 32, 30);
+                    g.addColorStop(0, 'rgba(255,255,255,0.95)');
+                    g.addColorStop(0.35, 'rgba(255,255,255,0.25)');
+                    g.addColorStop(0.85, 'rgba(200,235,255,0.45)');
+                    g.addColorStop(1, 'rgba(200,235,255,0)');
+                    x.fillStyle = g;
+                    x.beginPath();
+                    x.arc(32, 32, 30, 0, Math.PI * 2);
+                    x.fill();
+                    return c;
+                });
+            }
+        });
+
+        /* ---------- Little effects the new jobs make ---------- */
+        const fxx = {
+            splash(pos, strength = 1) {
+                const n = Math.round(6 + strength * 12);
+                for (let i = 0; i < n; i++) {
+                    const a = Math.random() * Math.PI * 2, sp = (0.8 + Math.random() * 2.2) * (0.5 + strength * 0.6);
+                    particles.spawn({
+                        pos, color: i % 3 ? 0xe0f4ff : 0x7dd3fc, size: 0.06 + Math.random() * 0.08, life: 0.45 + Math.random() * 0.4,
+                        vel: new THREE.Vector3(Math.cos(a) * sp * 0.6, 2.2 + Math.random() * 3.2 * strength, Math.sin(a) * sp * 0.4), gravity: -15, opacity: 0.9
+                    });
+                }
+                particles.spawn({ pos, color: 0xffffff, size: 0.35 + strength * 0.35, life: 0.45, grow: 2.4, opacity: 0.55, tex: Tex.soft() });
+                sound.playSplash(strength, pos.x);
+            },
+            drop(pos, vel, color = 0xbae6fd, size = 0.045) {
+                particles.spawn({ pos, color, size, life: 0.45 + Math.random() * 0.2, vel, gravity: -14, opacity: 0.85, stretch: 0.08 });
+            },
+            bubble(pos, size = 0.12) {
+                particles.spawn({ pos, color: 0xffffff, size: size * (0.6 + Math.random() * 0.8), life: 0.9 + Math.random() * 0.8, vel: new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.35 + Math.random() * 0.4, (Math.random() - 0.5) * 0.2), drag: 0.8, opacity: 0.9, tex: Tex.bubbles() });
+            },
+            foam(pos, n = 2) {
+                for (let i = 0; i < n; i++) particles.spawn({ pos, color: 0xffffff, size: 0.07 + Math.random() * 0.07, life: 0.6 + Math.random() * 0.5, vel: new THREE.Vector3((Math.random() - 0.5) * 0.6, Math.random() * 0.5, (Math.random() - 0.5) * 0.4), gravity: -2, drag: 1.5, opacity: 0.95, tex: Tex.bubbles() });
+            },
+            zz(pos) {
+                particles.spawn({ pos, color: 0xffffff, size: 0.28, life: 2.2, vel: new THREE.Vector3(0.25, 0.55, 0.12), grow: 1.1, drag: 0.2, opacity: 0.95, rot: 0.25, spin: 0.3, tex: Tex.zz() });
+            },
+            clippings(pos) {
+                fx.confetti(pos, [0x4ade80, 0x22c55e, 0x86efac], 3, 2.2);
+            }
+        };
+
+        /* ---------- Water: pools & bathtubs float things with Archimedes' principle ---------- */
+        const waterZones = [];
+        function addWaterZone(z) {
+            waterZones.push(z);
+            return z;
+        }
+
+        // Bullets that hit water throw up a splash and keep going (a little slower)
+        class WaterSurface {
+            constructor() {
+                this.kind = 'water';
+                this.surface = 'water';
+            }
+            onBullet(b, hit) {
+                fxx.splash(hit.point, 0.35);
+                b.vel.multiplyScalar(0.8);
+                return 'pass';
+            }
+        }
+
+        // Translucent water volume with a moving rippled surface (top at y = 0 of the group)
+        function makeWater(w, d, depth, color = 0x38bdf8) {
+            const g = new THREE.Group();
+            const tex = Tex.water(color, [Math.max(1, w / 1.6), Math.max(1, d / 1.6)]).clone();
+            tex.needsUpdate = true;
+            tex.userData = { shared: false };
+            const top = mk(new THREE.PlaneGeometry(w, d), stdMat(0xffffff, { map: tex, roughness: 0.06, metalness: 0.15, transparent: true, opacity: 0.78, envMapIntensity: 1.4 }), 0, 0, 0, -Math.PI / 2, 0, 0, false);
+            top.renderOrder = 1;
+            const vol = mk(new THREE.BoxGeometry(w, depth, d), stdMat(color, { roughness: 0.1, transparent: true, opacity: 0.4, depthWrite: false }), 0, -depth / 2 - 0.004, 0, 0, 0, 0, false);
+            vol.renderOrder = 1;
+            g.add(vol);
+            g.add(top);
+            registerHittable(top, new WaterSurface());
+            decorUpdaters.push((dt) => {
+                tex.offset.x += dt * 0.035;
+                tex.offset.y += dt * 0.014;
+            });
+            return g;
+        }
+
+        // Every physics step: submerged bodies are pushed up by the water they displace and slowed
+        // by its drag; kites glide on the air. Bodies made of several shapes (swim ring, duck) get the
+        // push at each shape, so they turn themselves the right way up. Sleeping bodies stay put.
+        const _wp = new CANNON.Vec3(), _wf = new CANNON.Vec3();
+        world.addEventListener('preStep', () => {
+            const bodies = world.bodies;
+            const dt = world.dt || 1 / 60;
+            for (let i = 0; i < bodies.length; i++) {
+                const b = bodies[i];
+                if (b.type !== CANNON.Body.DYNAMIC || b.sleepState === CANNON.Body.SLEEPING) continue;
+                if (b.airLift) {
+                    b.force.y += b.airLift * b.mass * -GRAVITY;
+                    b.force.x += (b.wind || 0) * b.mass;
+                }
+                if (!waterZones.length) continue;
+                const p = b.position;
+                let wet = false;
+                for (let k = 0; k < waterZones.length; k++) {
+                    const w = waterZones[k];
+                    if (p.x < w.x0 - 0.5 || p.x > w.x1 + 0.5 || p.z < w.z0 - 0.5 || p.z > w.z1 + 0.5 || p.y > w.y + 1.5) continue;
+                    const rho = b.buoyancy !== undefined ? b.buoyancy : 1.15;
+                    const n = b.shapes.length;
+                    let sub = 0, vol = 0;
+                    for (let s = 0; s < n; s++) vol += Math.pow(b.shapes[s].boundingSphereRadius, 3);
+                    for (let s = 0; s < n; s++) {
+                        const sh = b.shapes[s];
+                        if (n > 1) {
+                            b.quaternion.vmult(b.shapeOffsets[s], _wp);
+                            _wp.vadd(p, _wp);
+                        } else {
+                            _wp.copy(p);
+                        }
+                        if (_wp.x < w.x0 || _wp.x > w.x1 || _wp.z < w.z0 || _wp.z > w.z1) continue;
+                        const r = clamp(sh.boundingSphereRadius * (n > 1 ? 0.75 : 0.6), 0.04, 0.45);
+                        const f = clamp((w.y - _wp.y + r) / (2 * r), 0, 1);
+                        if (f <= 0) continue;
+                        const share = vol > 0 ? Math.pow(sh.boundingSphereRadius, 3) / vol : 1 / n;
+                        _wf.set(0, f * rho * b.mass * share * -GRAVITY, 0);
+                        if (n > 1) b.applyForce(_wf, _wp);
+                        else b.force.y += _wf.y;
+                        sub += f * share;
+                    }
+                    if (sub <= 0) continue;
+                    wet = true;
+                    const lin = Math.max(0, 1 - sub * 2.6 * dt), ang = Math.max(0, 1 - sub * 2.2 * dt);
+                    b.velocity.x *= lin;
+                    b.velocity.y *= lin;
+                    b.velocity.z *= lin;
+                    b.angularVelocity.x *= ang;
+                    b.angularVelocity.y *= ang;
+                    b.angularVelocity.z *= ang;
+                    if (!b.wet && b.velocity.y < -2.4) fxx.splash(new THREE.Vector3(p.x, w.y + 0.02, p.z), Math.min(1.4, -b.velocity.y / 6));
+                }
+                b.wet = wet;
+            }
+        });
+
+        /* ---------- Vehicles & floats: kinematic while ridden, real bodies afterwards ---------- */
+        function freeBody(b, spin = null) {
+            b.type = CANNON.Body.DYNAMIC;
+            b.updateMassProperties();
+            b.wakeUp();
+            if (spin) b.angularVelocity.set(spin[0], spin[1], spin[2]);
+            else b.angularVelocity.set(0, 0, 0);
+        }
+
+        // Shuttles the vehicle along its lane. 'reverse' = drive forward, then back up (car, skateboard);
+        // 'uturn' = ride to the end and turn round (bike). When the rider is knocked out the vehicle
+        // becomes a normal dynamic body that keeps its momentum and rolls / slides to a stop.
+        function attachDrive(prop, o) {
+            const d = Object.assign({ dir: 1, v: 0, pause: 0.5, turning: 0, free: false, rider: null, wheels: [], wheelR: 0.3, roll: 0, fwdSign: 1, wait: 0.6, brake: 0.8, accel: 2.4, axis: 'z' }, o);
+            const b = prop.body;
+            const fwdW = new CANNON.Vec3(), fwdL = d.axis === 'x' ? new CANNON.Vec3(1, 0, 0) : new CANNON.Vec3(0, 0, 1);
+            prop.drive = d;
+            const spinWheels = (fwdSpeed, dt) => {
+                d.roll += fwdSpeed * dt / d.wheelR;
+                d.wheels.forEach((w) => {
+                    if (w.axis === 'z') w.obj.rotation.z = -d.roll;
+                    else w.obj.rotation.x = d.roll;
+                });
+                if (d.crank) d.crank.rotation.x = d.roll * 0.55;
+            };
+            prop.behavior = (dt) => {
+                if (dt <= 0) return;
+                b.quaternion.vmult(fwdL, fwdW);
+                if (d.free) {
+                    spinWheels(b.velocity.dot(fwdW), dt);
+                    return;
+                }
+                if (d.rider && d.rider.dead) {
+                    d.free = true;
+                    freeBody(b, d.tip ? [fwdW.x * d.tip, 0, fwdW.z * d.tip] : null);
+                    return;
+                }
+                const x = b.position.x;
+                if (d.turning > 0) {
+                    // U-turn: swing round toward the camera in a small arc
+                    d.turning -= dt;
+                    if (d.turning <= 0) {
+                        d.dir = -d.dir;
+                        b.angularVelocity.set(0, 0, 0);
+                        b.quaternion.setFromAxisAngle(new CANNON.Vec3(0, 1, 0), d.dir * Math.PI / 2);
+                    } else {
+                        b.angularVelocity.set(0, -d.dir * Math.PI / d.turnTime, 0);
+                    }
+                    d.v = 0.55;
+                    b.velocity.set(fwdW.x * d.v, 0, fwdW.z * d.v);
+                    spinWheels(d.v, dt);
+                    return;
+                }
+                if (d.pause > 0) {
+                    d.pause -= dt;
+                    d.v *= Math.max(0, 1 - dt * 6);
+                } else {
+                    const dist = d.dir > 0 ? d.max - x : x - d.min;
+                    if (dist <= 0.03) {
+                        if (d.mode === 'uturn') {
+                            d.turning = d.turnTime;
+                        } else {
+                            d.dir = -d.dir;
+                            d.pause = d.wait;
+                        }
+                    } else {
+                        const target = d.dir * d.speed * clamp(dist / d.brake, 0.15, 1);
+                        d.v += (target - d.v) * Math.min(1, dt * d.accel);
+                    }
+                }
+                if (x > d.max + 0.05) b.position.x = d.max;
+                if (x < d.min - 0.05) b.position.x = d.min;
+                // Straight along the lane (and drift back onto it after a turn)
+                b.velocity.set(d.v, 0, -b.position.z * 1.5);
+                spinWheels(d.mode === 'uturn' ? Math.abs(d.v) : d.v * d.fwdSign, dt);
+            };
+            return d;
+        }
+
+        // Swim rings bob on the water while someone floats in them; afterwards real buoyancy takes over
+        function attachBob(prop, rider, amp = 0.045) {
+            const b = prop.body, y0 = b.position.y, e = new THREE.Euler(), q = new THREE.Quaternion();
+            const yaw = new THREE.Euler().setFromQuaternion(new THREE.Quaternion(b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w)).y;
+            let t = Math.random() * 6, free = false;
+            prop.behavior = (dt) => {
+                if (free) return;
+                if (rider.dead) {
+                    free = true;
+                    freeBody(b);
+                    b.velocity.set(0, -0.6, 0);
+                    return;
+                }
+                t += dt;
+                b.position.y = y0 + Math.sin(t * 1.6) * amp;
+                e.set(Math.sin(t * 1.1) * 0.05, yaw, Math.sin(t * 1.3 + 1) * 0.05);
+                q.setFromEuler(e);
+                b.quaternion.set(q.x, q.y, q.z, q.w);
+                prop.mesh.position.set(b.position.x, b.position.y, b.position.z);
+                prop.mesh.quaternion.copy(q);
+            };
+        }
+
+        /* ---------- Tools for the new jobs (each falls as a physics object when dropped) ---------- */
+        const EXTRA_TOOLS = {
+            newspaper(g) {
+                const paper = stdMat(0xf5f1e6, { roughness: 0.95 });
+                const front = stdMat(0xffffff, { map: Tex.newspaper(), roughness: 0.95 });
+                const inside = stdMat(0xffffff, { map: Tex.newspaper(), roughness: 0.95 });
+                [-1, 1].forEach((s) => g.add(mk(new THREE.BoxGeometry(0.26, 0.36, 0.006), [paper, paper, paper, paper, front, inside], s * 0.128, 0, s * 0.012, 0, -s * 0.1, 0)));
+                return { half: new THREE.Vector3(0.26, 0.18, 0.03), center: new THREE.Vector3(0, 0, 0), mass: 0.15, surface: 'cardboard' };
+            },
+            scrubBrush(g, T) {
+                g.add(mk(cylZ(0.016, 0.55, 10), T.wood, 0, 0, 0.2));
+                const head = mk(new THREE.SphereGeometry(0.075, 14, 10), stdMat(0xf472b6, { roughness: 0.6 }), 0, 0, 0.5);
+                head.scale.set(1, 0.55, 1.35);
+                g.add(head);
+                g.add(mk(new THREE.BoxGeometry(0.1, 0.04, 0.16), stdMat(0xfef3c7, { roughness: 1 }), 0, -0.04, 0.5));
+                return { half: new THREE.Vector3(0.07, 0.05, 0.36), center: new THREE.Vector3(0, 0, 0.28), mass: 0.25, surface: 'wood' };
+            },
+            toothbrush(g) {
+                const col = randPick([0x3b82f6, 0x22c55e, 0xf43f5e, 0xa855f7]);
+                g.add(mk(cylZ(0.011, 0.2, 8), stdMat(col, { roughness: 0.35 }), 0, 0, 0.07));
+                g.add(mk(new THREE.BoxGeometry(0.022, 0.03, 0.05), stdMat(0xffffff, { roughness: 0.9 }), 0, 0.022, 0.17));
+                g.add(mk(new THREE.SphereGeometry(0.02, 8, 6), stdMat(0xffffff, { roughness: 0.4 }), 0, 0.045, 0.17));
+                return { half: new THREE.Vector3(0.02, 0.03, 0.12), center: new THREE.Vector3(0, 0, 0.08), mass: 0.05, surface: 'plastic' };
+            },
+            spatula(g, T) {
+                g.add(mk(cylZ(0.014, 0.3, 8), stdMat(0x1f2937, { roughness: 0.5 }), 0, 0, 0.1));
+                g.add(mk(new THREE.BoxGeometry(0.13, 0.008, 0.15), T.steel, 0, -0.01, 0.31));
+                return { half: new THREE.Vector3(0.07, 0.02, 0.2), center: new THREE.Vector3(0, 0, 0.16), mass: 0.2, surface: 'metal' };
+            },
+            sponge(g) {
+                g.add(mk(roundBoxGeo(0.16, 0.08, 0.11, 0.025), stdMat(0xfde047, { roughness: 1, bumpMap: Tex.noiseBump([2, 2]), bumpScale: 0.01 }), 0, -0.01, 0.06));
+                g.add(mk(new THREE.BoxGeometry(0.16, 0.02, 0.11), stdMat(0x16a34a, { roughness: 0.9 }), 0, -0.06, 0.06));
+                return { half: new THREE.Vector3(0.08, 0.05, 0.06), center: new THREE.Vector3(0, -0.02, 0.06), mass: 0.05, surface: 'soft' };
+            },
+            console(g) {
+                const body = stdMat(randPick([0xef4444, 0x3b82f6, 0x111827, 0x8b5cf6]), { roughness: 0.35 });
+                g.add(mk(roundBoxGeo(0.36, 0.15, 0.04, 0.05), body));
+                g.add(mk(new THREE.PlaneGeometry(0.16, 0.1), stdMat(0x22d3ee, { emissive: 0x06b6d4, emissiveIntensity: 1.1, roughness: 0.2 }), 0, 0, 0.022));
+                [[-0.13, 0.01], [0.13, 0.025], [0.15, -0.015]].forEach(([x, y], i) => g.add(mk(new THREE.CylinderGeometry(0.014, 0.014, 0.012, 10), stdMat(i ? 0xfacc15 : 0x111827, { roughness: 0.4 }), x, y, 0.024, Math.PI / 2, 0, 0)));
+                return { half: new THREE.Vector3(0.18, 0.08, 0.03), center: new THREE.Vector3(0, 0, 0), mass: 0.2, surface: 'plastic' };
+            },
+            chopsticks(g) {
+                const m = stdMat(0xd6a46c, { roughness: 0.6 });
+                [-1, 1].forEach((s) => g.add(mk(cylZ(0.006, 0.3, 6), m, s * 0.012, 0, 0.13, 0, s * 0.03, 0)));
+                const noodle = mk(new THREE.TorusGeometry(0.025, 0.007, 6, 10), stdMat(0xfde68a, { roughness: 0.7 }), 0, -0.02, 0.27, 0, Math.PI / 2, 0);
+                g.add(noodle);
+                return { half: new THREE.Vector3(0.02, 0.02, 0.15), center: new THREE.Vector3(0, 0, 0.13), mass: 0.03, surface: 'wood' };
+            },
+            iron(g, T) {
+                g.add(mk(profileGeo([[-0.09, 0], [0.12, 0], [0.16, 0.0], [0.12, 0.035], [-0.09, 0.035]], 0.13, 0.008), stdMat(0x38bdf8, { roughness: 0.3 }), 0, -0.1, 0.06, 0, -Math.PI / 2, 0));
+                g.add(mk(profileGeo([[-0.09, -0.008], [0.12, -0.008], [0.16, -0.008], [0.12, 0.004], [-0.09, 0.004]], 0.135, 0.004), T.steel, 0, -0.1, 0.06, 0, -Math.PI / 2, 0));
+                g.add(mk(new THREE.BoxGeometry(0.03, 0.08, 0.16), stdMat(0x1f2937, { roughness: 0.5 }), 0, -0.035, 0.05));
+                return { half: new THREE.Vector3(0.07, 0.07, 0.13), center: new THREE.Vector3(0, -0.07, 0.07), mass: 0.6, surface: 'metal' };
+            },
+            mop(g, T) {
+                g.add(mk(cylZ(0.017, 1.0, 10), T.wood, 0, 0, 0.38));
+                const strands = stdMat(0xe5e7eb, { roughness: 1 });
+                for (let i = 0; i < 10; i++) {
+                    const a = i / 10 * Math.PI * 2;
+                    g.add(mk(new THREE.CylinderGeometry(0.018, 0.012, 0.22, 6), strands, Math.cos(a) * 0.05, Math.sin(a) * 0.05, 0.95, Math.PI / 2 + Math.sin(a) * 0.3, 0, Math.cos(a) * 0.3));
+                }
+                return { half: new THREE.Vector3(0.1, 0.1, 0.6), center: new THREE.Vector3(0, 0, 0.45), mass: 0.6, surface: 'wood' };
+            },
+            vacuum(g, T) {
+                const body = stdMat(randPick([0xdc2626, 0x7c3aed, 0x0ea5e9]), { roughness: 0.35 });
+                g.add(mk(roundBoxGeo(0.42, 0.1, 0.28, 0.04), stdMat(0x27272a, { roughness: 0.5 }), 0, 0.05, 0.02));
+                g.add(mk(roundBoxGeo(0.26, 0.42, 0.2, 0.08), body, 0, 0.36, -0.03, -0.25, 0, 0));
+                g.add(mk(new THREE.CylinderGeometry(0.016, 0.016, 0.6, 8), T.steel, 0, 0.8, -0.14, -0.3, 0, 0));
+                g.add(mk(cylX(0.022, 0.022, 0.18, 8), stdMat(0x111827), 0, 1.08, -0.23));
+                return { half: new THREE.Vector3(0.21, 0.55, 0.16), center: new THREE.Vector3(0, 0.55, -0.05), mass: 1.5, surface: 'plastic' };
+            },
+            mower(g, T) {
+                const deck = stdMat(randPick([0xdc2626, 0x16a34a, 0xf59e0b]), { roughness: 0.35, metalness: 0.2 });
+                g.add(mk(roundBoxGeo(0.62, 0.2, 0.58, 0.07), deck, 0, 0.19, 0));
+                g.add(mk(new THREE.CylinderGeometry(0.12, 0.15, 0.16, 16), stdMat(0x27272a, { roughness: 0.5 }), 0, 0.36, -0.04));
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(cylX(0.075, 0.075, 0.05, 12), stdMat(0x111111, { roughness: 0.9 }), a * 0.33, 0.075, b * 0.22)));
+                [-1, 1].forEach((s) => g.add(mk(new THREE.CylinderGeometry(0.014, 0.014, 0.85, 8), T.steel, s * 0.22, 0.62, -0.42, -0.75, 0, 0)));
+                g.add(mk(cylX(0.02, 0.02, 0.5, 8), stdMat(0x111827), 0, 0.93, -0.7));
+                return { half: new THREE.Vector3(0.33, 0.45, 0.45), center: new THREE.Vector3(0, 0.4, -0.2), mass: 3.5, surface: 'metal' };
+            },
+            hoop(g) {
+                const ring = mk(new THREE.TorusGeometry(0.5, 0.022, 8, 40), stdMat(0xffffff, { map: Tex.stripes(randPick([0xf43f5e, 0x8b5cf6, 0x06b6d4]), 0xfacc15, 12, true), roughness: 0.35 }), 0, 0, 0, Math.PI / 2, 0, 0);
+                g.add(ring);
+                return { half: new THREE.Vector3(0.5, 0.03, 0.5), center: new THREE.Vector3(0, 0, 0), mass: 0.2, surface: 'plastic' };
+            },
+            jumpRope(g) {
+                // A "U" of rope swung round the axis through both handles
+                const R = 1.12, hw = 0.42;
+                const pts = [];
+                for (let i = 0; i <= 6; i++) pts.push(new THREE.Vector3(-hw - 0.02 * Math.sin(i / 6 * Math.PI), -R * i / 6, 0));
+                for (let i = 1; i < 8; i++) pts.push(new THREE.Vector3(-hw + (2 * hw) * i / 8, -R - 0.06 * Math.sin(i / 8 * Math.PI), 0));
+                for (let i = 6; i >= 0; i--) pts.push(new THREE.Vector3(hw + 0.02 * Math.sin(i / 6 * Math.PI), -R * i / 6, 0));
+                const curve = new THREE.CatmullRomCurve3(pts);
+                g.add(mk(new THREE.TubeGeometry(curve, 48, 0.022, 6, false), stdMat(randPick([0xef4444, 0xec4899, 0xf97316, 0x22d3ee]), { roughness: 0.45 }), 0, 0, 0, 0, 0, 0, false));
+                [-1, 1].forEach((s) => g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.16, 10), stdMat(0xfacc15, { roughness: 0.4 }), s * hw, 0.04, 0)));
+                return { half: new THREE.Vector3(0.45, 0.55, 0.05), center: new THREE.Vector3(0, -0.55, 0), mass: 0.2, surface: 'soft' };
+            },
+            kiteReel(g, T) {
+                g.add(mk(cylX(0.06, 0.06, 0.06, 16), stdMat(0xfacc15, { roughness: 0.5 }), 0, 0, 0.05));
+                g.add(mk(cylX(0.035, 0.035, 0.065, 12), stdMat(0xf8fafc, { roughness: 0.9 }), 0, 0, 0.05));
+                g.add(mk(cylZ(0.012, 0.12, 6), T.wood, 0, 0, 0.0));
+                return { half: new THREE.Vector3(0.05, 0.06, 0.08), center: new THREE.Vector3(0, 0, 0.04), mass: 0.1, surface: 'wood' };
+            },
+            drink(g) {
+                g.add(mk(new THREE.CylinderGeometry(0.045, 0.035, 0.16, 14), new THREE.MeshPhysicalMaterial({ color: lin(0xffffff), roughness: 0.05, transparent: true, opacity: 0.4, clearcoat: 1 }), 0, 0.06, 0.06));
+                g.add(mk(new THREE.CylinderGeometry(0.04, 0.032, 0.12, 14), stdMat(randPick([0xf97316, 0xec4899, 0x84cc16]), { roughness: 0.3 }), 0, 0.04, 0.06));
+                g.add(mk(new THREE.CylinderGeometry(0.004, 0.004, 0.2, 6), stdMat(0xffffff), 0.015, 0.14, 0.06, 0, 0, 0.25));
+                g.add(mk(new THREE.ConeGeometry(0.05, 0.03, 10), stdMat(0x22d3ee, { roughness: 0.5 }), -0.02, 0.18, 0.05, 0, 0, -0.4));
+                return { half: new THREE.Vector3(0.05, 0.1, 0.05), center: new THREE.Vector3(0, 0.06, 0.06), mass: 0.1, surface: 'glass' };
+            }
+        };
+
+        // Chef's hat for the barbecue master
+        HATS.chefHat = () => {
+            const g = new THREE.Group();
+            const white = stdMat(0xffffff, { roughness: 0.8 });
+            g.add(mk(new THREE.CylinderGeometry(0.135, 0.13, 0.09, 22), white, 0, 0.12, 0));
+            [[0, 0.24, 0, 0.12], [-0.07, 0.21, 0.02, 0.085], [0.07, 0.21, -0.01, 0.085], [0, 0.22, -0.07, 0.08], [0.01, 0.21, 0.07, 0.08]].forEach(([x, y, z, r]) => g.add(mk(new THREE.SphereGeometry(r, 14, 10), white, x, y, z)));
+            return { obj: g, half: new THREE.Vector3(0.14, 0.12, 0.14), center: new THREE.Vector3(0, 0.2, 0), mass: 0.05, surface: 'soft' };
+        };
+
+        /* ---------- Set pieces (origin at the floor unless they move) ---------- */
+        const SP = {
+            china: () => stdMat(0xf8fafc, { roughness: 0.16, envMapIntensity: 1.1 }),
+            chrome: () => stdMat(0xe5e7eb, { metalness: 1, roughness: 0.14 }),
+            rbox: (w, h, d, r, mat, x, y, z, rx = 0, ry = 0, rz = 0) => mk(roundBoxGeo(w, h, d, r), mat, x, y, z, rx, ry, rz)
+        };
+
+        Object.assign(PROPS, {
+            toilet(r) {
+                const S = 1.2, g = new THREE.Group();
+                const china = SP.china(), chrome = SP.chrome();
+                const seatM = stdMat(r.pick([0xffffff, 0x60a5fa, 0xf472b6, 0xfacc15, 0x34d399]), { roughness: 0.3 });
+                const bowl = new THREE.LatheGeometry([[0.0001, 0], [0.17, 0], [0.19, 0.12], [0.18, 0.3], [0.25, 0.47], [0.3, 0.6], [0.27, 0.63], [0.0001, 0.63]].map((p) => new THREE.Vector2(p[0], p[1])), 30);
+                bowl.scale(1, 1, 1.3);
+                g.add(mk(bowl, china, 0, 0, 0.1));
+                const seat = mk(new THREE.TorusGeometry(0.235, 0.05, 10, 30), seatM, 0, 0.665, 0.1, Math.PI / 2, 0, 0);
+                seat.scale.set(1, 1.3, 1);
+                g.add(seat);
+                const lid = mk(new THREE.CylinderGeometry(0.28, 0.28, 0.035, 30), seatM, 0, 1.0, -0.17, Math.PI / 2 - 0.15, 0, 0);
+                lid.scale.set(1, 1, 1.3);
+                g.add(lid);
+                g.add(SP.rbox(0.62, 0.6, 0.26, 0.05, china, 0, 0.98, -0.36));
+                g.add(mk(new THREE.BoxGeometry(0.66, 0.06, 0.3), china, 0, 1.3, -0.36));
+                g.add(mk(cylX(0.012, 0.012, 0.1, 8), chrome, -0.24, 1.17, -0.21));
+                // paper roll on a little stand
+                g.add(mk(new THREE.CylinderGeometry(0.015, 0.02, 0.62, 8), chrome, 0.55, 0.31, -0.1));
+                g.add(mk(new THREE.CylinderGeometry(0.1, 0.1, 0.02, 16), chrome, 0.55, 0.01, -0.1));
+                g.add(mk(cylX(0.075, 0.075, 0.12, 16), stdMat(0xffffff, { roughness: 1 }), 0.55, 0.66, -0.1));
+                g.scale.setScalar(S);
+                const shapes = [shapeBox(0.58 * S, 0.63 * S, 0.78 * S, 0, 0.315 * S, 0.1 * S), shapeBox(0.62 * S, 0.72 * S, 0.28 * S, 0, 0.97 * S, -0.36 * S)];
+                return { mesh: g, shapes, mass: 0, w: 0.7 * S, h: 1.33 * S, d: 1.0 * S, surface: 'stone', colors: [0xffffff, 0xe0f2fe], seat: new THREE.Vector3(0, 0.69 * S, 0.06 * S) };
+            },
+            bathtub(r) {
+                const L = 2.3, W = 1.45, H = 0.95, t = 0.12, foot = 0.14;
+                const col = r.pick([0xf8fafc, 0xf9a8d4, 0x7dd3fc, 0xfde68a, 0xc4b5fd]);
+                const enamel = stdMat(col, { roughness: 0.18, envMapIntensity: 1.1 });
+                const inner = SP.china();
+                const g = new THREE.Group();
+                const h = H - foot, yc = foot + h / 2;
+                g.add(SP.rbox(t, h, L, 0.05, enamel, -W / 2 + t / 2, yc, 0));
+                g.add(SP.rbox(t, h, L, 0.05, enamel, W / 2 - t / 2, yc, 0));
+                g.add(SP.rbox(W, h, t, 0.05, enamel, 0, yc, -L / 2 + t / 2));
+                g.add(SP.rbox(W, h, t, 0.05, enamel, 0, yc, L / 2 - t / 2));
+                g.add(mk(new THREE.BoxGeometry(W - 0.1, 0.12, L - 0.1), inner, 0, foot + 0.06, 0));
+                // rolled rim
+                [[-1, 0], [1, 0]].forEach(([s]) => g.add(mk(cylZ(0.065, L, 12), enamel, s * (W / 2 - 0.04), H, 0)));
+                [-1, 1].forEach((s) => g.add(mk(cylX(0.065, 0.065, W, 12), enamel, 0, H, s * (L / 2 - 0.04))));
+                const gold = stdMat(0xf5c542, { metalness: 1, roughness: 0.25 });
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.SphereGeometry(0.09, 12, 8), gold, a * (W / 2 - 0.16), 0.08, b * (L / 2 - 0.22))));
+                // tap at the back
+                const chrome = SP.chrome();
+                g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.3, 10), chrome, 0, H + 0.12, -L / 2 + 0.04));
+                g.add(mk(cylZ(0.025, 0.2, 10), chrome, 0, H + 0.26, -L / 2 + 0.13));
+                const shapes = [
+                    shapeBox(W, 0.14, L, 0, foot + 0.07, 0),
+                    shapeBox(t, h, L, -W / 2 + t / 2, yc, 0), shapeBox(t, h, L, W / 2 - t / 2, yc, 0),
+                    shapeBox(W, h, t, 0, yc, -L / 2 + t / 2), shapeBox(W, h, t, 0, yc, L / 2 - t / 2)
+                ];
+                return { mesh: g, shapes, mass: 0, w: W, h: H, d: L, surface: 'stone', colors: [col, 0xffffff], floorY: foot + 0.12, waterY: 0.78, inW: W - 2 * t, inL: L - 2 * t };
+            },
+            pool(r, o = {}) {
+                const L = o.L || 4.6, D = o.D || 2.3, H = o.H || 1.0, t = 0.14;
+                const g = new THREE.Group();
+                const tile = stdMat(0xffffff, { map: Tex.tiles(0xe0f2fe, 0x7dd3fc, 6, 0x60a5fa, [L / 1.2, H / 1.2]), roughness: 0.25 });
+                const tileD = stdMat(0xffffff, { map: Tex.tiles(0xe0f2fe, 0x7dd3fc, 6, 0x60a5fa, [D / 1.2, H / 1.2]), roughness: 0.25 });
+                const rim = stdMat(0xf8fafc, { roughness: 0.4 });
+                // Front wall is thick glass, like an aquarium, so you can see who is swimming
+                const glassWall = new THREE.MeshPhysicalMaterial({ color: lin(0xd8f3ff), roughness: 0.04, transparent: true, opacity: 0.22, clearcoat: 1, envMapIntensity: 1.8, depthWrite: false });
+                const front = mk(new THREE.BoxGeometry(L - 2 * t, H, t), glassWall, 0, H / 2, D / 2 - t / 2, 0, 0, 0, false);
+                front.renderOrder = 2;
+                g.add(front);
+                g.add(mk(new THREE.BoxGeometry(L, H, t), tile, 0, H / 2, -D / 2 + t / 2));
+                g.add(mk(new THREE.BoxGeometry(t, H, D), tileD, -L / 2 + t / 2, H / 2, 0));
+                g.add(mk(new THREE.BoxGeometry(t, H, D), tileD, L / 2 - t / 2, H / 2, 0));
+                g.add(mk(new THREE.BoxGeometry(L - 0.1, 0.08, D - 0.1), stdMat(0x38bdf8, { roughness: 0.4 }), 0, 0.04, 0));
+                g.add(SP.rbox(L + 0.1, 0.1, 0.24, 0.04, rim, 0, H + 0.03, D / 2 - 0.07));
+                g.add(SP.rbox(L + 0.1, 0.1, 0.24, 0.04, rim, 0, H + 0.03, -D / 2 + 0.07));
+                g.add(SP.rbox(0.24, 0.1, D, 0.04, rim, -L / 2 + 0.07, H + 0.03, 0));
+                g.add(SP.rbox(0.24, 0.1, D, 0.04, rim, L / 2 - 0.07, H + 0.03, 0));
+                // chrome pool ladder hooked over the front wall
+                const chrome = SP.chrome(), lx = L / 2 - 0.65;
+                [-0.2, 0.2].forEach((dx) => {
+                    g.add(mk(new THREE.TorusGeometry(0.16, 0.022, 8, 16, Math.PI), chrome, lx + dx, H + 0.06, D / 2 - 0.05, 0, Math.PI / 2, 0));
+                    g.add(mk(new THREE.CylinderGeometry(0.022, 0.022, H, 8), chrome, lx + dx, H / 2 + 0.05, D / 2 + 0.11));
+                });
+                [0.35, 0.65].forEach((y) => g.add(mk(cylX(0.02, 0.02, 0.4, 8), chrome, lx, y, D / 2 + 0.11)));
+                const shapes = [
+                    shapeBox(L, 0.08, D, 0, 0.04, 0),
+                    shapeBox(L, H, t, 0, H / 2, D / 2 - t / 2), shapeBox(L, H, t, 0, H / 2, -D / 2 + t / 2),
+                    shapeBox(t, H, D, -L / 2 + t / 2, H / 2, 0), shapeBox(t, H, D, L / 2 - t / 2, H / 2, 0)
+                ];
+                return { mesh: g, shapes, mass: 0, w: L, h: H, d: D, surface: 'stone', colors: [0x7dd3fc, 0xffffff], inL: L - 2 * t, inD: D - 2 * t };
+            },
+            swimRing(r) {
+                const g = new THREE.Group();
+                const ring = mk(new THREE.TorusGeometry(0.5, 0.2, 14, 32), stdMat(0xffffff, { map: Tex.stripes(r.pick([0xf43f5e, 0xf97316, 0x22c55e, 0x8b5cf6]), 0xffffff, 8, false), roughness: 0.35 }), 0, 0, 0, Math.PI / 2, 0, 0);
+                g.add(ring);
+                // hollow middle: a ring of balls, so whoever sits in it is not inside the collider
+                const shapes = [];
+                for (let i = 0; i < 8; i++) {
+                    const a = i / 8 * Math.PI * 2;
+                    shapes.push(shapeSphere(0.2, Math.cos(a) * 0.5, 0, Math.sin(a) * 0.5));
+                }
+                return { mesh: g, shapes, mass: 0.6, w: 1.4, h: 0.4, d: 1.4, surface: 'rubber', buoyancy: 4, linearDamping: 0.2, angularDamping: 0.4, colors: [0xf43f5e, 0xffffff] };
+            },
+            rubberDuck() {
+                const g = new THREE.Group();
+                const yel = stdMat(0xfacc15, { roughness: 0.3 });
+                const body = mk(new THREE.SphereGeometry(0.16, 16, 12), yel, 0, 0, 0);
+                body.scale.set(1.25, 0.85, 1);
+                g.add(body);
+                g.add(mk(new THREE.SphereGeometry(0.1, 14, 10), yel, 0.12, 0.15, 0));
+                g.add(mk(new THREE.ConeGeometry(0.045, 0.09, 10), stdMat(0xf97316, { roughness: 0.4 }), 0.24, 0.14, 0, 0, 0, -Math.PI / 2));
+                [-1, 1].forEach((s) => g.add(mk(new THREE.SphereGeometry(0.018, 8, 6), stdMat(0x111111), 0.18, 0.19, s * 0.05)));
+                return { mesh: g, shapes: [shapeSphere(0.16), shapeSphere(0.1, 0.12, 0.15, 0)], mass: 0.15, w: 0.45, h: 0.35, d: 0.32, surface: 'rubber', buoyancy: 3.5, bouncy: true, colors: [0xfacc15, 0xf97316] };
+            },
+            car(r, o = {}) {
+                const col = o.color || r.pick([0xe11d48, 0x2563eb, 0xf59e0b, 0x10b981, 0x8b5cf6, 0xf97316, 0x0ea5e9, 0xec4899]);
+                const S = o.s || 1.3, oy = 0.6 * S;
+                const g = new THREE.Group(), v = new THREE.Group();
+                v.position.y = -oy;
+                v.scale.setScalar(S);
+                g.add(v);
+                const paint = stdMat(col, { metalness: 0.5, roughness: 0.26, envMapIntensity: 1.1 });
+                const dark = stdMat(0x1f2937, { roughness: 0.55 });
+                const chrome = SP.chrome();
+                const seatM = stdMat(r.pick([0x7c2d12, 0xf8fafc, 0x111827]), { roughness: 0.55 });
+                // body: low sides with an open cabin, hood and trunk humps
+                v.add(SP.rbox(1.3, 0.56, 3.0, 0.16, paint, 0, 0.6, 0));
+                v.add(SP.rbox(1.22, 0.2, 0.92, 0.09, paint, 0, 0.94, 1.04));
+                v.add(SP.rbox(1.22, 0.16, 0.5, 0.08, paint, 0, 0.92, -1.22));
+                const cabin = mk(new THREE.BoxGeometry(1.06, 0.03, 1.55), dark, 0, 0.885, -0.25);
+                cabin.userData.noHit = true;
+                v.add(cabin);
+                v.add(SP.rbox(0.92, 0.6, 0.15, 0.06, seatM, 0, 1.12, -0.98, -0.18, 0, 0));
+                // windshield
+                const glass = new THREE.MeshPhysicalMaterial({ color: lin(0xbfe3ff), roughness: 0.05, transparent: true, opacity: 0.32, clearcoat: 1, envMapIntensity: 1.6, depthWrite: false });
+                const ws = mk(new THREE.PlaneGeometry(1.08, 0.42), glass, 0, 1.12, 0.6, -0.42, 0, 0, false);
+                ws.userData.noHit = true;
+                v.add(ws);
+                v.add(mk(cylX(0.02, 0.02, 1.1, 8), chrome, 0, 1.31, 0.52));
+                [-1, 1].forEach((s) => v.add(mk(new THREE.CylinderGeometry(0.02, 0.02, 0.44, 8), chrome, s * 0.55, 1.1, 0.6, -0.42, 0, 0)));
+                v.add(mk(new THREE.BoxGeometry(1.06, 0.14, 0.24), dark, 0, 0.95, 0.42));
+                // steering wheel on its column, facing the driver
+                const steer = new THREE.Group();
+                steer.position.set(0, 1.15, 0.2);
+                steer.rotation.x = -1.0;
+                const wheelRot = new THREE.Group();
+                steer.add(wheelRot);
+                wheelRot.add(mk(new THREE.TorusGeometry(0.15, 0.024, 8, 22), dark));
+                wheelRot.add(mk(new THREE.BoxGeometry(0.28, 0.03, 0.025), dark));
+                steer.add(mk(cylZ(0.02, 0.2, 6), dark, 0, 0, -0.1));
+                v.add(steer);
+                // wheels (spin from the real driving speed)
+                const wheels = [];
+                const tire = stdMat(0x111111, { roughness: 0.85 });
+                [[-1, 1], [1, 1], [-1, -1], [1, -1]].forEach(([sx, sz]) => {
+                    const w = new THREE.Group();
+                    w.position.set(sx * 0.6, 0.34, sz * 0.95);
+                    w.add(mk(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 24), tire, 0, 0, 0, 0, 0, Math.PI / 2));
+                    w.add(mk(new THREE.CylinderGeometry(0.19, 0.19, 0.25, 16), chrome, 0, 0, 0, 0, 0, Math.PI / 2));
+                    w.add(mk(new THREE.BoxGeometry(0.26, 0.05, 0.3), dark, 0, 0, 0));
+                    v.add(w);
+                    wheels.push({ obj: w, axis: 'x' });
+                });
+                const lamp = stdMat(0xfffbeb, { emissive: 0xfff3c4, emissiveIntensity: 0.9, roughness: 0.2 });
+                const tail = stdMat(0xef4444, { emissive: 0xdc2626, emissiveIntensity: 0.8, roughness: 0.3 });
+                [-1, 1].forEach((s) => {
+                    v.add(mk(new THREE.SphereGeometry(0.1, 14, 10), lamp, s * 0.42, 0.72, 1.48));
+                    v.add(mk(new THREE.BoxGeometry(0.2, 0.1, 0.04), tail, s * 0.45, 0.72, -1.5));
+                });
+                v.add(SP.rbox(1.34, 0.12, 0.12, 0.04, chrome, 0, 0.42, 1.52));
+                v.add(SP.rbox(1.34, 0.12, 0.12, 0.04, chrome, 0, 0.42, -1.52));
+                v.add(mk(new THREE.BoxGeometry(0.34, 0.12, 0.02), stdMat(0xfef08a, { roughness: 0.5 }), 0, 0.55, -1.52));
+                const box = (w, h, d, x, y, z) => shapeBox(w * S, h * S, d * S, x * S, (y - 0.6) * S, z * S);
+                const ball = (x, z) => shapeSphere(0.34 * S, x * S, (0.34 - 0.6) * S, z * S);
+                const shapes = [
+                    box(1.3, 0.2, 3.0, 0, 0.42, 0), box(1.3, 0.55, 0.55, 0, 0.8, 1.22), box(1.3, 0.52, 0.5, 0, 0.78, -1.25),
+                    box(0.12, 0.4, 2.0, -0.59, 0.72, -0.05), box(0.12, 0.4, 2.0, 0.59, 0.72, -0.05),
+                    ball(-0.6, 0.95), ball(0.6, 0.95), ball(-0.6, -0.95), ball(0.6, -0.95)
+                ];
+                return {
+                    mesh: g, shapes, mass: 16 * S * S, w: 3.0 * S, h: 1.3 * S, d: 1.3 * S, surface: 'metal', material: 'wheel', linearDamping: 0.28, angularDamping: 0.6,
+                    colors: [col, 0x111111], originY: oy, seat: new THREE.Vector3(0, (0.6 - 0.6) * S, -0.48 * S), steer: wheelRot, wheels, wheelR: 0.34 * S
+                };
+            },
+            bicycle(r) {
+                const S = 1.12, oy = 0.72 * S;
+                const col = r.pick([0xef4444, 0x3b82f6, 0x22c55e, 0xf59e0b, 0xec4899, 0x14b8a6]);
+                const g = new THREE.Group(), v = new THREE.Group();
+                v.position.y = -oy;
+                v.scale.setScalar(S);
+                g.add(v);
+                const frame = stdMat(col, { metalness: 0.4, roughness: 0.3 });
+                const dark = stdMat(0x111111, { roughness: 0.7 });
+                const chrome = SP.chrome();
+                const R = 0.42;
+                const tube = (a, b, rad = 0.032, m = frame) => {
+                    const A = new THREE.Vector3(...a), Bv = new THREE.Vector3(...b);
+                    const len = A.distanceTo(Bv);
+                    const t = mk(new THREE.CylinderGeometry(rad, rad, len, 8), m);
+                    t.position.copy(A).add(Bv).multiplyScalar(0.5);
+                    t.quaternion.setFromUnitVectors(UP, Bv.clone().sub(A).normalize());
+                    v.add(t);
+                };
+                const wheels = [];
+                [0.66, -0.66].forEach((z) => {
+                    const w = new THREE.Group();
+                    w.position.set(0, R, z);
+                    w.add(mk(new THREE.TorusGeometry(R - 0.03, 0.035, 8, 30), dark, 0, 0, 0, 0, Math.PI / 2, 0));
+                    w.add(mk(new THREE.TorusGeometry(R - 0.07, 0.012, 6, 30), chrome, 0, 0, 0, 0, Math.PI / 2, 0));
+                    for (let i = 0; i < 4; i++) w.add(mk(new THREE.BoxGeometry(0.008, (R - 0.07) * 2, 0.008), chrome, 0, 0, 0, i * Math.PI / 4, 0, 0));
+                    v.add(w);
+                    wheels.push({ obj: w, axis: 'x' });
+                });
+                const crankC = [0, 0.4, 0];
+                tube([0, 1.05, -0.2], crankC);
+                tube(crankC, [0, R, -0.66]);
+                tube([0, 1.05, -0.2], [0, R, -0.66], 0.026);
+                tube([0, 1.05, -0.2], [0, 1.1, 0.5]);
+                tube(crankC, [0, 1.1, 0.5]);
+                tube([0, 1.1, 0.5], [0, R, 0.66], 0.03, chrome);
+                tube([0, 1.05, -0.2], [0, 1.18, -0.24], 0.022, chrome);
+                const saddle = mk(new THREE.SphereGeometry(0.13, 14, 8), dark, 0, 1.22, -0.25);
+                saddle.scale.set(0.9, 0.35, 1.6);
+                v.add(saddle);
+                tube([0, 1.1, 0.5], [0, 1.4, 0.48], 0.022, chrome);
+                v.add(mk(cylX(0.02, 0.02, 0.62, 8), chrome, 0, 1.4, 0.48));
+                [-1, 1].forEach((s) => v.add(mk(cylX(0.03, 0.03, 0.12, 8), dark, s * 0.3, 1.4, 0.48)));
+                const crank = new THREE.Group();
+                crank.position.set(0, 0.4, 0);
+                crank.add(mk(new THREE.CylinderGeometry(0.1, 0.1, 0.02, 18), chrome, 0.05, 0, 0, 0, 0, Math.PI / 2));
+                [-1, 1].forEach((s) => {
+                    crank.add(mk(new THREE.BoxGeometry(0.02, 0.18, 0.03), chrome, s * 0.1, s * 0.09, 0));
+                    crank.add(mk(new THREE.BoxGeometry(0.12, 0.025, 0.07), dark, s * 0.16, s * 0.18, 0));
+                });
+                v.add(crank);
+                const Y = (y) => (y - 0.72) * S;
+                const shapes = [shapeBox(0.14 * S, 0.75 * S, 1.5 * S, 0, Y(0.8), 0), shapeSphere(R * S, 0, Y(R), 0.66 * S), shapeSphere(R * S, 0, Y(R), -0.66 * S)];
+                return {
+                    mesh: g, shapes, mass: 4.5, w: 2.1 * S, h: 1.45 * S, d: 0.7, surface: 'metal', material: 'wheel', linearDamping: 0.3, angularDamping: 0.3,
+                    mask: GROUP.STATIC | GROUP.PROP | GROUP.DEBRIS, colors: [col, 0x111111], originY: oy, seat: new THREE.Vector3(0, Y(1.27), -0.25 * S), wheels, wheelR: R * S, crank
+                };
+            },
+            skateboard(r) {
+                const S = 1.35, oy = 0.12 * S;
+                const g = new THREE.Group(), v = new THREE.Group();
+                v.position.y = -oy;
+                v.scale.setScalar(S);
+                g.add(v);
+                const deckM = stdMat(0xffffff, { map: Tex.stripes(r.pick([0xf43f5e, 0x8b5cf6, 0x06b6d4, 0xf59e0b]), 0x111827, 6, true), roughness: 0.45 });
+                v.add(mk(roundBoxGeo(1.05, 0.05, 0.3, 0.12), deckM, 0, 0.2, 0));
+                [-1, 1].forEach((s) => v.add(mk(new THREE.BoxGeometry(0.06, 0.05, 0.24), SP.chrome(), s * 0.36, 0.15, 0)));
+                const wheels = [];
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => {
+                    const w = new THREE.Group();
+                    w.position.set(a * 0.36, 0.06, b * 0.12);
+                    w.add(mk(new THREE.CylinderGeometry(0.06, 0.06, 0.05, 14), stdMat(0xfef08a, { roughness: 0.5 }), 0, 0, 0, Math.PI / 2, 0, 0));
+                    w.add(mk(new THREE.BoxGeometry(0.1, 0.012, 0.052), stdMat(0xf59e0b), 0, 0, 0));
+                    v.add(w);
+                    wheels.push({ obj: w, axis: 'z' });
+                });
+                const shapes = [shapeBox(1.05 * S, 0.08 * S, 0.3 * S, 0, (0.2 - 0.12) * S, 0), shapeBox(0.85 * S, 0.12 * S, 0.28 * S, 0, (0.06 - 0.12) * S, 0)];
+                return { mesh: g, shapes, mass: 1.8, w: 1.05 * S, h: 0.25 * S, d: 0.3 * S, surface: 'wood', material: 'wheel', linearDamping: 0.15, angularDamping: 0.5, colors: [0xf43f5e, 0x111827], originY: oy, deckTop: 0.225 * S, wheels, wheelR: 0.06 * S };
+            },
+            shower(r) {
+                const g = new THREE.Group();
+                const chrome = SP.chrome();
+                g.add(SP.rbox(1.3, 0.12, 1.3, 0.04, SP.china(), 0, 0.06, 0));
+                g.add(mk(new THREE.CircleGeometry(0.07, 14), stdMat(0x9ca3af, { metalness: 0.8, roughness: 0.3 }), 0.3, 0.125, 0.3, -Math.PI / 2, 0, 0));
+                g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 4.0, 10), chrome, -0.58, 2.0, -0.58));
+                g.add(mk(cylX(0.026, 0.026, 0.62, 8), chrome, -0.27, 3.98, -0.58));
+                g.add(mk(cylZ(0.026, 0.55, 8), chrome, 0.02, 3.98, -0.33));
+                const head = mk(new THREE.CylinderGeometry(0.2, 0.12, 0.08, 20), chrome, 0.02, 3.9, -0.08);
+                g.add(head);
+                g.add(mk(new THREE.CircleGeometry(0.18, 20), stdMat(0x64748b, { metalness: 0.8, roughness: 0.4 }), 0.02, 3.855, -0.08, Math.PI / 2, 0, 0));
+                // little caddy with shampoo bottles
+                g.add(mk(new THREE.BoxGeometry(0.34, 0.03, 0.14), chrome, -0.58, 1.6, -0.47));
+                [[0xec4899, -0.07], [0x22d3ee, 0.07]].forEach(([c, x]) => g.add(SP.rbox(0.09, 0.2, 0.06, 0.03, stdMat(c, { roughness: 0.3 }), -0.58 + x, 1.72, -0.47)));
+                const shapes = [shapeBox(1.3, 0.12, 1.3, 0, 0.06, 0), shapeBox(0.07, 4.0, 0.07, -0.58, 2.0, -0.58)];
+                return { mesh: g, shapes, mass: 0, w: 1.3, h: 4, d: 1.3, surface: 'stone', colors: [0xffffff, 0x9ca3af], trayTop: 0.12, head: new THREE.Vector3(0.02, 3.84, -0.08) };
+            },
+            sink(r) {
+                const g = new THREE.Group();
+                const china = SP.china(), chrome = SP.chrome();
+                g.add(mk(new THREE.CylinderGeometry(0.13, 0.19, 1.12, 18), china, 0, 0.56, 0.06));
+                const basin = new THREE.SphereGeometry(0.42, 26, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+                basin.scale(1, 0.55, 0.75);
+                g.add(mk(basin, china, 0, 1.38, 0, Math.PI, 0, 0));
+                const top = mk(new THREE.TorusGeometry(0.4, 0.05, 8, 28), china, 0, 1.38, 0, Math.PI / 2, 0, 0);
+                top.scale.set(1, 0.75, 1);
+                g.add(top);
+                g.add(mk(new THREE.CircleGeometry(0.36, 24), stdMat(0xbae6fd, { roughness: 0.1, metalness: 0.2 }), 0, 1.33, 0.0, -Math.PI / 2, 0, 0));
+                g.add(mk(new THREE.CylinderGeometry(0.025, 0.025, 0.22, 10), chrome, 0, 1.48, -0.26));
+                g.add(mk(cylZ(0.022, 0.16, 10), chrome, 0, 1.58, -0.19));
+                // a cup on the rim
+                g.add(mk(new THREE.CylinderGeometry(0.05, 0.04, 0.14, 12), stdMat(0x22d3ee, { roughness: 0.3 }), 0.32, 1.47, -0.12));
+                const shapes = [shapeBox(0.3, 1.12, 0.3, 0, 0.56, 0.06), shapeBox(0.84, 0.25, 0.65, 0, 1.28, 0)];
+                return { mesh: g, shapes, mass: 0, w: 0.9, h: 1.45, d: 0.7, surface: 'stone', colors: [0xffffff, 0xbae6fd] };
+            },
+            grill(r) {
+                const g = new THREE.Group();
+                const body = stdMat(r.pick([0xb91c1c, 0x111827, 0x1d4ed8]), { metalness: 0.5, roughness: 0.35 });
+                const steel = SP.chrome();
+                g.add(SP.rbox(1.1, 0.45, 0.62, 0.08, body, 0, 0.98, 0));
+                g.add(mk(new THREE.BoxGeometry(1.0, 0.02, 0.54), stdMat(0xffffff, { map: Tex.grill(), roughness: 0.6 }), 0, 1.215, 0));
+                [[-0.3, 0.06], [0.05, -0.08], [0.3, 0.1]].forEach(([x, z]) => g.add(mk(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 16), stdMat(0x7c2d12, { roughness: 0.9 }), x, 1.25, z)));
+                [-0.2, 0.15].forEach((x) => g.add(mk(cylX(0.04, 0.04, 0.3, 10), stdMat(0xb45309, { roughness: 0.6 }), x, 1.25, 0.18)));
+                g.add(SP.rbox(1.12, 0.5, 0.08, 0.05, body, 0, 1.45, -0.32, -0.25, 0, 0));
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.76, 8), steel, a * 0.48, 0.38, b * 0.25)));
+                g.add(mk(new THREE.BoxGeometry(0.4, 0.03, 0.4), steel, 0.75, 1.0, 0));
+                const shapes = [shapeBox(1.1, 0.5, 0.62, 0, 1.0, 0), shapeBox(1.0, 0.76, 0.5, 0, 0.38, 0)];
+                return { mesh: g, shapes, mass: 0, w: 1.5, h: 1.6, d: 0.7, surface: 'metal', colors: [0x7c2d12, 0xfacc15], smoke: new THREE.Vector3(0, 1.32, 0) };
+            },
+            ironingBoard(r) {
+                const g = new THREE.Group();
+                const cover = stdMat(0xffffff, { map: Tex.stripes(r.pick([0x60a5fa, 0xf472b6, 0x34d399]), 0xffffff, 10, false), roughness: 0.8 });
+                const top = mk(roundBoxGeo(1.6, 0.05, 0.44, 0.2), cover, 0, 1.45, 0);
+                g.add(top);
+                const steel = SP.chrome();
+                [-1, 1].forEach((s) => {
+                    g.add(mk(new THREE.CylinderGeometry(0.022, 0.022, 1.7, 8), steel, 0, 0.72, 0, 0, 0, s * 0.55));
+                });
+                g.add(mk(new THREE.BoxGeometry(0.6, 0.012, 0.38), stdMat(r.pick([0xfacc15, 0xef4444, 0x8b5cf6]), { roughness: 0.9 }), 0.2, 1.485, 0));
+                const shapes = [shapeBox(1.6, 0.06, 0.44, 0, 1.45, 0), shapeBox(1.0, 1.4, 0.1, 0, 0.7, 0)];
+                return { mesh: g, shapes, mass: 0, w: 1.6, h: 1.5, d: 0.45, surface: 'metal', colors: [0xffffff, 0x60a5fa] };
+            },
+            diningTable(r) {
+                const g = new THREE.Group();
+                const wood = stdMat(0xffffff, { map: Tex.wood(r.pick([0x9a6a3c, 0xc8955a, 0x6b4a2b]), 4, false, [1, 1]), roughness: 0.55 });
+                g.add(mk(new THREE.BoxGeometry(1.3, 0.08, 0.85), wood, 0, 1.0, 0));
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.BoxGeometry(0.07, 0.96, 0.07), wood, a * 0.58, 0.48, b * 0.36)));
+                // noodle bowl, juice
+                const bowl = new THREE.SphereGeometry(0.2, 18, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+                g.add(mk(bowl, stdMat(r.pick([0xffffff, 0xfecaca, 0xbfdbfe]), { roughness: 0.25 }), 0, 1.25, -0.12, Math.PI, 0, 0));
+                const noodles = mk(new THREE.SphereGeometry(0.17, 14, 8), stdMat(0xfde68a, { roughness: 0.75, bumpMap: Tex.noiseBump([2, 2]), bumpScale: 0.02 }), 0, 1.2, -0.12);
+                noodles.scale.set(1, 0.4, 1);
+                g.add(noodles);
+                g.add(mk(new THREE.CylinderGeometry(0.06, 0.05, 0.18, 12), stdMat(0xf97316, { roughness: 0.2 }), 0.42, 1.13, -0.05));
+                const shapes = [shapeBox(1.3, 0.08, 0.85, 0, 1.0, 0), shapeBox(1.2, 0.96, 0.08, 0, 0.48, -0.36)];
+                return { mesh: g, shapes, mass: 0, w: 1.3, h: 1.05, d: 0.85, surface: 'wood', colors: [0xc8955a, 0xfde68a] };
+            },
+            chair(r) {
+                const g = new THREE.Group();
+                const m = stdMat(r.pick([0xef4444, 0x3b82f6, 0x22c55e, 0xfacc15, 0xf8fafc]), { roughness: 0.4 });
+                g.add(SP.rbox(0.6, 0.07, 0.55, 0.03, m, 0, 0.64, 0));
+                g.add(SP.rbox(0.6, 0.7, 0.06, 0.03, m, 0, 1.0, -0.26, -0.1, 0, 0));
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.CylinderGeometry(0.025, 0.025, 0.62, 8), SP.chrome(), a * 0.25, 0.31, b * 0.22)));
+                return { mesh: g, shapes: [shapeBox(0.6, 0.66, 0.55, 0, 0.33, 0), shapeBox(0.6, 0.7, 0.06, 0, 1.0, -0.26)], mass: 0, w: 0.6, h: 1.35, d: 0.6, surface: 'plastic', seatY: 0.68 };
+            },
+            beanbag(r) {
+                const g = new THREE.Group();
+                const geo = new THREE.SphereGeometry(0.75, 26, 16);
+                const pos = geo.attributes.position;
+                for (let i = 0; i < pos.count; i++) {
+                    const y = pos.getY(i);
+                    pos.setY(i, y < 0 ? y * 0.55 : y * 0.42 - Math.max(0, 0.25 - Math.hypot(pos.getX(i), pos.getZ(i) + 0.1)) * 0.6);
+                }
+                geo.computeVertexNormals();
+                g.add(mk(geo, stdMat(r.pick([0x8b5cf6, 0xf97316, 0x10b981, 0xef4444]), { roughness: 0.75, bumpMap: Tex.noiseBump([3, 3]), bumpScale: 0.01 }), 0, 0.42, 0));
+                // snack bag beside it
+                g.add(SP.rbox(0.26, 0.34, 0.1, 0.05, stdMat(0xfacc15, { roughness: 0.4 }), 0.82, 0.17, 0.3, 0, -0.4, 0.15));
+                return { mesh: g, shapes: [shapeBox(1.3, 0.5, 1.2, 0, 0.25, 0)], mass: 0, w: 1.5, h: 0.75, d: 1.4, surface: 'soft', colors: [0x8b5cf6, 0xfacc15], seatY: 0.5 };
+            },
+            bed(r, o = {}) {
+                const L = 3.6, W = 1.5, mattTop = 0.78, side = o.side || 1;
+                const g = new THREE.Group();
+                const wood = stdMat(0xffffff, { map: Tex.wood(r.pick([0x8b5a2b, 0xc8955a, 0xf1f5f9]), 5, true, [1, 1]), roughness: 0.6 });
+                const sheet = stdMat(0xf8fafc, { roughness: 0.9 });
+                g.add(mk(new THREE.BoxGeometry(L, 0.3, W), wood, 0, 0.35, 0));
+                g.add(SP.rbox(L - 0.1, 0.28, W - 0.08, 0.1, sheet, 0, 0.64, 0));
+                g.add(SP.rbox(0.14, 1.65, W + 0.1, 0.05, wood, -side * (L / 2), 0.83, 0));
+                g.add(SP.rbox(0.14, 1.0, W + 0.1, 0.05, wood, side * (L / 2), 0.5, 0));
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.BoxGeometry(0.12, 0.25, 0.12), wood, a * (L / 2 - 0.1), 0.12, b * (W / 2 - 0.1))));
+                const pillow = SP.rbox(0.55, 0.2, 0.95, 0.09, stdMat(r.pick([0xfbcfe8, 0xbfdbfe, 0xfef3c7]), { roughness: 0.9 }), -side * 1.42, mattTop + 0.08, 0);
+                pillow.userData.noHit = true;
+                g.add(pillow);
+                // blanket over the sleeper's legs
+                const blanketM = stdMat(0xffffff, { map: Tex.stripes(r.pick([0x6366f1, 0xf43f5e, 0x0ea5e9, 0x16a34a]), 0xfef3c7, 6, false), roughness: 0.9 });
+                const blanket = SP.rbox(1.95, 0.42, W - 0.04, 0.18, blanketM, side * 0.78, mattTop + 0.16, 0);
+                blanket.userData.noHit = true;
+                g.add(blanket);
+                const shapes = [shapeBox(L, 0.56, W, 0, 0.5, 0), shapeBox(0.14, 1.65, W, -side * (L / 2), 0.83, 0), shapeBox(0.14, 1.0, W, side * (L / 2), 0.5, 0)];
+                return { mesh: g, shapes, mass: 0, w: L, h: 1.65, d: W, surface: 'soft', colors: [0xf8fafc, 0x6366f1], mattTop };
+            },
+            lounger(r, o = {}) {
+                const side = o.side || 1;
+                const g = new THREE.Group();
+                const frame = stdMat(0xffffff, { roughness: 0.4 });
+                const cushion = stdMat(0xffffff, { map: Tex.stripes(r.pick([0x0ea5e9, 0xf43f5e, 0xf59e0b, 0x10b981]), 0xffffff, 8, false), roughness: 0.75 });
+                g.add(SP.rbox(1.6, 0.1, 0.8, 0.05, cushion, side * 0.35, 0.5, 0));
+                const back = SP.rbox(1.0, 0.1, 0.8, 0.05, cushion, -side * 0.82, 0.78, 0, 0, 0, side * 0.68);
+                g.add(back);
+                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.46, 8), frame, a * 0.95, 0.23, b * 0.34)));
+                // parasol + side table with a drink
+                g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 3.4, 8), frame, -side * 1.55, 1.7, -0.6));
+                const canopy = mk(new THREE.ConeGeometry(1.25, 0.45, 12, 1, true), stdMat(0xffffff, { map: Tex.stripes(0xef4444, 0xffffff, 12, true), roughness: 0.7, side: THREE.DoubleSide }), -side * 1.55, 3.35, -0.6);
+                canopy.userData.noHit = true;
+                g.add(canopy);
+                g.add(mk(new THREE.CylinderGeometry(0.25, 0.25, 0.04, 16), frame, side * 1.3, 0.62, -0.55));
+                g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.6, 8), frame, side * 1.3, 0.3, -0.55));
+                g.add(mk(new THREE.CylinderGeometry(0.06, 0.05, 0.2, 12), stdMat(0xf97316, { roughness: 0.2 }), side * 1.3, 0.74, -0.55));
+                const q = new CANNON.Quaternion();
+                q.setFromAxisAngle(new CANNON.Vec3(0, 0, 1), side * 0.68);
+                const shapes = [shapeBox(1.6, 0.5, 0.8, side * 0.35, 0.28, 0), { s: new CANNON.Box(new CANNON.Vec3(0.5, 0.06, 0.4)), o: new CANNON.Vec3(-side * 0.82, 0.76, 0), q }, shapeBox(0.07, 3.4, 0.07, -side * 1.55, 1.7, -0.6)];
+                return { mesh: g, shapes, mass: 0, w: 2.6, h: 1.1, d: 0.85, surface: 'soft', colors: [0x0ea5e9, 0xffffff], hip: new THREE.Vector3(-side * 0.38, 0.56, 0) };
+            },
+            climbWall(r, o = {}) {
+                const W = 2.3, H = 5.4, T = 0.3;
+                const g = new THREE.Group();
+                g.add(mk(new THREE.BoxGeometry(W, H, T), stdMat(0xffffff, { map: Tex.wood(0xd6a46c, 3, true, [1, 2]), roughness: 0.75 }), 0, H / 2, 0));
+                g.add(mk(new THREE.BoxGeometry(W + 0.2, 0.18, T + 0.1), stdMat(0x334155, { metalness: 0.5, roughness: 0.4 }), 0, H + 0.09, 0));
+                const cols = [0xef4444, 0x22c55e, 0x3b82f6, 0xfacc15, 0xa855f7, 0xf97316, 0xec4899];
+                for (let i = 0; i < 26; i++) {
+                    const hold = mk(new THREE.IcosahedronGeometry(0.07 + r.next() * 0.06, 0), stdMat(cols[i % cols.length], { roughness: 0.7, flatShading: true }), r.range(-W / 2 + 0.2, W / 2 - 0.2), r.range(0.4, H - 0.2), T / 2 + 0.03);
+                    hold.scale.set(1.2, 0.8, 0.6);
+                    hold.userData.noHit = true;
+                    g.add(hold);
+                }
+                g.add(mk(new THREE.TorusGeometry(0.07, 0.015, 6, 12), SP.chrome(), 0, H - 0.1, T / 2 + 0.08));
+                return { mesh: g, shapes: [shapeBox(W, H, T, 0, H / 2, 0)], mass: 0, w: W, h: H, d: T, surface: 'wood', colors: [0xd6a46c, 0xef4444], top: H, front: T / 2 };
+            },
+            ladderTower(r, o = {}) {
+                const W = 1.5, H = 4.4, D = 1.0;
+                const g = new THREE.Group();
+                const style = o.style || 'brick';
+                const mat = style === 'brick' ? stdMat(0xffffff, { map: Tex.brick(0xb5523b, 0xd8d0c4, [1, 3]), roughness: 0.9 })
+                    : (style === 'metal' ? stdMat(0xffffff, { map: Tex.metal(0x94a3b8, 'corrugated', [1, 2]), metalness: 0.5, roughness: 0.45 })
+                        : stdMat(0xffffff, { map: Tex.wood(0x9a6a3c, 4, true, [1, 2]), roughness: 0.75 }));
+                g.add(mk(new THREE.BoxGeometry(W, H, D), mat, 0, H / 2, 0));
+                g.add(mk(new THREE.BoxGeometry(W + 0.15, 0.15, D + 0.15), stdMat(0x475569, { roughness: 0.6 }), 0, H + 0.075, 0));
+                // flag on top
+                g.add(mk(new THREE.CylinderGeometry(0.02, 0.02, 1.0, 6), SP.chrome(), 0.5, H + 0.6, 0));
+                g.add(mk(new THREE.PlaneGeometry(0.5, 0.32), stdMat(r.pick([0xef4444, 0x22c55e, 0xfacc15, 0x3b82f6]), { roughness: 0.6, side: THREE.DoubleSide }), 0.76, H + 0.95, 0));
+                // ladder fixed to the front face
+                const rail = stdMat(0xfacc15, { metalness: 0.3, roughness: 0.4 });
+                const zf = D / 2 + 0.12;
+                [-0.3, 0.3].forEach((x) => g.add(mk(new THREE.BoxGeometry(0.06, H + 0.6, 0.06), rail, x, (H + 0.6) / 2, zf)));
+                for (let y = 0.3; y < H + 0.5; y += 0.34) g.add(mk(cylX(0.022, 0.022, 0.6, 8), rail, 0, y, zf));
+                [-0.3, 0.3].forEach((x) => g.add(mk(new THREE.BoxGeometry(0.05, 0.05, 0.14), rail, x, H - 0.4, D / 2 + 0.06)));
+                const shapes = [shapeBox(W, H, D, 0, H / 2, 0), shapeBox(0.66, H + 0.6, 0.1, 0, (H + 0.6) / 2, zf)];
+                return { mesh: g, shapes, mass: 0, w: W, h: H, d: D, surface: style === 'brick' ? 'stone' : (style === 'metal' ? 'metal' : 'wood'), colors: [0xb5523b, 0xfacc15], front: zf };
+            },
+            crashMat(r, o = {}) {
+                const w = o.w || 2.4, d = o.d || 1.4, h = 0.28;
+                const g = new THREE.Group();
+                g.add(SP.rbox(w, h, d, 0.08, stdMat(r.pick([0x2563eb, 0x0d9488, 0xdc2626]), { roughness: 0.8 }), 0, h / 2, 0));
+                return { mesh: g, shapes: [shapeBox(w, h, d, 0, h / 2, 0)], mass: 0, w, h, d, surface: 'soft', material: 'mat', colors: [0x2563eb, 0xffffff], top: h };
+            },
+            yogaMat(r) {
+                const g = new THREE.Group();
+                g.add(SP.rbox(2.7, 0.04, 0.85, 0.02, stdMat(r.pick([0x8b5cf6, 0x14b8a6, 0xf43f5e, 0x84cc16]), { roughness: 0.85 }), 0, 0.02, 0));
+                g.add(mk(new THREE.CylinderGeometry(0.06, 0.06, 0.26, 12), stdMat(0x38bdf8, { roughness: 0.2 }), 1.55, 0.13, 0.35));
+                return { mesh: g, shapes: [shapeBox(2.7, 0.04, 0.85, 0, 0.02, 0)], mass: 0, w: 2.7, h: 0.04, d: 0.85, surface: 'soft', material: 'mat', colors: [0x8b5cf6, 0xffffff], top: 0.04 };
+            },
+            trampoline(r) {
+                const R = 1.05, H = 0.62;
+                const g = new THREE.Group();
+                const frame = stdMat(r.pick([0x2563eb, 0x16a34a, 0xdc2626]), { metalness: 0.3, roughness: 0.4 });
+                g.add(mk(new THREE.TorusGeometry(R, 0.06, 8, 36), frame, 0, H, 0, Math.PI / 2, 0, 0));
+                const pad = mk(new THREE.TorusGeometry(R - 0.08, 0.07, 6, 36), stdMat(0xfacc15, { roughness: 0.6 }), 0, H + 0.02, 0, Math.PI / 2, 0, 0);
+                pad.scale.set(1, 1, 0.5);
+                g.add(pad);
+                const mat = mk(new THREE.CylinderGeometry(R - 0.14, R - 0.14, 0.03, 36), stdMat(0x111827, { roughness: 0.7 }), 0, H - 0.01, 0);
+                g.add(mat);
+                for (let i = 0; i < 6; i++) {
+                    const a = i / 6 * Math.PI * 2 + 0.3;
+                    g.add(mk(new THREE.CylinderGeometry(0.035, 0.035, H, 8), frame, Math.cos(a) * (R - 0.05), H / 2, Math.sin(a) * (R - 0.05)));
+                }
+                return { mesh: g, shapes: [shapeCyl(R, R, 0.1, 0, H - 0.05, 0, 16)], mass: 0, w: 2 * R, h: H, d: 2 * R, surface: 'rubber', material: 'tramp', colors: [0x111827, 0xfacc15], top: H, matMesh: mat };
+            }
+        });
+
+        /* ---------- The new jobs: poses and what they do every frame ---------- */
+        // Seated on something at the root: hips just above it, thighs forward, shins down
+        function sitPose(P, hip = -1.5, knee = 1.5, spread = 0.08) {
+            P.y = -B.HIP_Y + 0.13;
+            P.hpL = [hip, -spread];
+            P.hpR = [hip, spread];
+            P.knL = P.knR = knee;
+            P.anL = P.anR = 0;
+        }
+
+        // Lying on the back along the body's local z axis (head toward -z, face up)
+        function lieBackPose(P, h = 0.15) {
+            P.y = -B.HIP_Y + h;
+            P.hx = -Math.PI / 2;
+            P.hpL = [0, -0.04];
+            P.hpR = [0, 0.04];
+            P.knL = P.knR = 0.04;
+        }
+
+        // Which way a sideways man faces (+1 = toward +x), used to turn his head to the camera
+        const faceSide = (m) => (Math.sin(m.facing) >= 0 ? 1 : -1);
+        const fxOk = (m) => !m.sampling && !m.dead;
+        const worldOf = (obj, x = 0, y = 0, z = 0) => obj.localToWorld(new THREE.Vector3(x, y, z));
+
+        // Hands & feet reach for the next hold; now and then he looks back over his shoulder at the gun
+        function climbAnim(P, t, m) {
+            const ph = m.climbPhase, s = Math.sin(ph), c = Math.cos(ph);
+            P.shL = [-2.6 - s * 0.32, 0, -0.32];
+            P.shR = [-2.6 + s * 0.32, 0, 0.32];
+            P.elL = -0.6 + s * 0.35;
+            P.elR = -0.6 - s * 0.35;
+            P.hpL = [-0.55 + s * 0.42, -0.14];
+            P.hpR = [-0.55 - s * 0.42, 0.14];
+            P.knL = 0.95 - s * 0.45;
+            P.knR = 0.95 + s * 0.45;
+            P.anL = P.anR = -0.15;
+            P.sx = 0.12;
+            P.y += -0.06 + Math.abs(c) * 0.03;
+            const look = (m.climb && m.climb.rest > 0) || m.fearLevel > 0.6 || Math.sin(t * 0.8) > 0.6 ? 1 : 0;
+            m.lookBack = lerp(m.lookBack || 0, look, 0.06);
+            const sideL = Math.sin(t * 0.37) > 0 ? 1 : -1;
+            P.ny = m.lookBack * 1.3 * sideL;
+            P.sy = m.lookBack * 0.3 * sideL;
+        }
+
+        const SEATED_HIT = [[0, 0.12, 0.38], [0, 1.25, -0.02]];
+
+        Object.assign(TASKS, {
+            toilet: { label: 'Bathroom break', tool: 'newspaper', mount: 'spread', spread: [0.05, 0.05, 0.1], station: 'toilet', hit: SEATED_HIT, anim(P, t, m) {
+                sitPose(P, -1.45, 1.5, 0.12);
+                const cyc = (t * 0.2) % 1;
+                const peek = m.fearLevel > 0.62 ? 1 : (cyc > 0.68 ? Math.sin((cyc - 0.68) / 0.32 * Math.PI) : 0);
+                P.shL = [-1.3 + peek * 0.55, 0, -0.34];
+                P.shR = [-1.3 + peek * 0.55, 0, 0.34];
+                P.elL = P.elR = -1.1 + peek * 0.25;
+                P.sx = 0.12;
+                P.nx = 0.1 - peek * 0.12;
+                P.anL = Math.max(0, Math.sin(t * 5)) * 0.25;
+                P.anR = Math.max(0, Math.sin(t * 5 + 1.5)) * 0.2;
+            } },
+            bath: { label: 'Bubble bath', tool: 'scrubBrush', mount: 'R', rot: [-2.5, 0, 0], hat: 'showerCap', station: 'bath', hit: [[0, 0.15, 0.45], [0, 1.2, -0.15]], anim(P, t, m) {
+                sitPose(P, -1.5, 0.08, 0.1);
+                P.sx = -0.3;
+                const s = Math.sin(t * 7);
+                P.shR = [-2.7, 0.2, 0.5 + s * 0.12];
+                P.elR = -1.75 + s * 0.25;
+                const wave = Math.max(0, Math.sin(t * 0.8));
+                P.shL = [-0.3 - wave * 1.7, 0, -0.95 - wave * 0.5];
+                P.elL = -0.3 - wave * 0.45;
+                P.nx = -0.1;
+                P.sz = Math.sin(t * 1.3) * 0.06;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.08) return;
+                fxx.bubble(new THREE.Vector3(m.root.position.x + (Math.random() - 0.5) * 1.0, m.station.water + 0.05, m.root.position.z + Math.random() * 1.4), 0.14);
+            } },
+            drive: { label: 'Driving', station: 'car', hit: [[0, 0.1, 0.35], [0, 1.25, -0.05]], anim(P, t, m) {
+                sitPose(P, -1.62, 0.55, 0.14);
+                const d = m.station && m.station.drive;
+                const steer = Math.sin(t * 1.1) * 0.35 + Math.sin(t * 2.7) * 0.1;
+                P.shL = [-1.05, 0, -0.08 - steer * 0.22];
+                P.shR = [-1.05, 0, 0.08 - steer * 0.22];
+                P.elL = -0.6 + steer * 0.25;
+                P.elR = -0.6 - steer * 0.25;
+                P.y += Math.sin(t * 13) * 0.005;
+                const back = d && d.v * d.fwdSign < -0.05;
+                m.lookBack = lerp(m.lookBack || 0, back ? 1 : 0, 0.08);
+                P.ny = m.lookBack * 1.3 + Math.sin(t * 0.8) * 0.12 * (1 - m.lookBack);
+                P.sy = m.lookBack * 0.35;
+                if (m.station && m.station.wheel) m.station.wheel.rotation.z = steer * 2.0;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.05) return;
+                const b = m.support.body;
+                const p = new CANNON.Vec3(0.4, -0.18, -1.55);
+                const w = b.pointToWorldFrame(p);
+                fx.smoke(new THREE.Vector3(w.x, w.y, w.z), new THREE.Vector3(-Math.sin(m.root.rotation.y) * 0.3, 0.1, 0), 1, 0.6);
+            } },
+            swim: { label: 'Swimming laps', station: 'pool', walk: 0.55, walkYaw: Math.PI / 2, walkTurn: 10, ownLegs: true, hit: [[0, 0.14, -1.0], [0, 0.14, 0.95]], anim(P, t, m) {
+                P.y = -B.HIP_Y + 0.12;
+                P.hx = Math.PI / 2 - 0.1;
+                const ph = t * 3.0;
+                P.hy = Math.sin(ph) * 0.35;
+                const aL = ph % (Math.PI * 2), aR = (ph + Math.PI) % (Math.PI * 2);
+                P.shL = [-Math.PI + aL, 0, -0.16];
+                P.shR = [-Math.PI + aR, 0, 0.16];
+                // high-elbow recovery: the forearm hangs while the arm swings over the water
+                P.elL = aL > Math.PI ? -1.5 * Math.sin(aL - Math.PI) - 0.1 : -0.12;
+                P.elR = aR > Math.PI ? -1.5 * Math.sin(aR - Math.PI) - 0.1 : -0.12;
+                const k = Math.sin(t * 11);
+                P.hpL = [k * 0.17, -0.05];
+                P.hpR = [-k * 0.17, 0.05];
+                P.knL = 0.1 + Math.max(0, k) * 0.2;
+                P.knR = 0.1 + Math.max(0, -k) * 0.2;
+                P.anL = P.anR = 0.7;
+                P.nx = -0.55;
+                P.ny = Math.sin(ph) * 0.7;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.35) return;
+                const hand = Math.random() < 0.5 ? m.handL : m.handR;
+                const p = hand.getWorldPosition(new THREE.Vector3());
+                if (Math.abs(p.y - m.station.water) < 0.35) {
+                    p.y = m.station.water + 0.02;
+                    fxx.drop(p, new THREE.Vector3((Math.random() - 0.5) * 1.2, 1.5 + Math.random() * 1.5, (Math.random() - 0.5) * 0.8), 0xe0f2fe, 0.06);
+                }
+            } },
+            float_ring: { label: 'Floating', tool: 'drink', mount: 'R', rot: [-1.4, 0, 0], hat: 'sunglasses', station: 'ring', hit: [[0, -0.15, 0.35], [0, 1.2, -0.05]], anim(P, t, m) {
+                sitPose(P, -1.35, 0.9, 0.2);
+                P.sx = -0.32;
+                P.shL = [-0.25, 0, -0.95];
+                P.elL = -0.2;
+                const s = (t * 0.3) % 1;
+                const k = s > 0.6 && s < 0.9 ? Math.sin((s - 0.6) / 0.3 * Math.PI) : 0;
+                P.shR = [-0.4 - 0.25 * k, 0, 0.35];
+                P.elR = -1.3 - 1.0 * k;
+                P.nx = -0.15 - 0.2 * k;
+                P.knL = 0.85 + Math.sin(t * 2) * 0.25;
+                P.knR = 0.85 + Math.sin(t * 2 + 1.4) * 0.25;
+            } },
+            sunbathe: { label: 'Sunbathing', hat: 'sunglasses', station: 'lounger', hit: [[0, 0.12, 0.95], [0, 0.72, -0.78]], anim(P, t, m) {
+                P.y = -B.HIP_Y + 0.12;
+                P.hx = -0.87;
+                P.hpL = [-0.7, -0.07];
+                P.knL = 0.05;
+                P.hpR = [-1.2 + Math.sin(t * 0.9) * 0.08, 0.1];
+                P.knR = 1.05;
+                P.shL = [-2.65, 0, -0.55];
+                P.shR = [-2.65, 0, 0.55];
+                P.elL = P.elR = -2.0;
+                P.ny = -0.9 * faceSide(m);
+                P.anL = Math.sin(t * 4) * 0.2;
+            } },
+            sleep: { label: 'Napping', sleepy: true, station: 'bed', hit: [[0, 0.16, -1.05], [0, 0.16, 0.95]], anim(P, t, m) {
+                lieBackPose(P, 0.15);
+                P.hpL = [-0.08, -0.05];
+                P.hpR = [-0.04, 0.06];
+                P.knL = 0.18;
+                P.knR = 0.08;
+                P.sx = Math.sin(t * 1.5) * 0.025;
+                P.shL = [-0.6, 0, -0.1];
+                P.elL = -1.5;
+                P.shR = [0.1, 0, 0.32];
+                P.elR = -0.25;
+                P.ny = -1.0 * faceSide(m);
+                P.nx = 0.05;
+            }, tick(m, dt) {
+                if (!fxOk(m)) return;
+                m.zzT = (m.zzT || 0) - dt;
+                if (m.zzT <= 0 && m.fearLevel < 0.8) {
+                    m.zzT = 1.3;
+                    fxx.zz(worldOf(m.head, 0, 0.32, 0.05));
+                }
+            } },
+            pushups: { label: 'Push-ups', station: 'mat', hit: [[0, 0.35, -1.0], [0, 0.6, 0.95]], anim(P, t, m) {
+                const down = (Math.sin(t * 3.2) + 1) / 2;
+                const tilt = lerp(0.36, 0.14, down);
+                P.y = -B.HIP_Y + lerp(0.44, 0.22, down);
+                P.hx = Math.PI / 2 - tilt;
+                P.shL = [-(Math.PI / 2 - tilt) + down * 0.8, 0, -0.3];
+                P.shR = [-(Math.PI / 2 - tilt) + down * 0.8, 0, 0.3];
+                P.elL = P.elR = -down * 1.55;
+                P.nx = -0.6;
+                P.anL = P.anR = -0.55;
+            } },
+            climb_wall: { label: 'Rock climbing', climb: 0.42, station: 'wall', anim: climbAnim, setup(m) {
+                const g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3));
+                m.rope = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xef4444 }));
+                m.rope.frustumCulled = false;
+                levelRoot.add(m.rope);
+            }, tick(m) {
+                if (!m.rope || !m.station) return;
+                const a = m.station.anchor, p = worldOf(m.hips, 0, 0.05, 0.12);
+                const arr = m.rope.geometry.attributes.position;
+                arr.setXYZ(0, a.x, a.y, a.z);
+                arr.setXYZ(1, p.x, p.y, p.z);
+                arr.needsUpdate = true;
+            }, release(m) {
+                if (m.rope) m.rope.visible = false;
+            } },
+            climb_ladder: { label: 'Climbing a ladder', climb: 0.5, station: 'ladder', anim: climbAnim },
+            shower: { label: 'Shower time', tool: 'sponge', mount: 'R', hat: 'showerCap', station: 'shower', anim(P, t, m) {
+                const s = Math.sin(t * 8), c = Math.cos(t * 8);
+                P.shR = [-1.15 + c * 0.15, 0, -0.4 + s * 0.15];
+                P.elR = -1.55;
+                P.shL = [-2.55, 0, -0.5];
+                P.elL = -0.45 + Math.sin(t * 3) * 0.2;
+                P.hz = Math.sin(t * 2.6) * 0.06;
+                P.sz = -P.hz * 0.6;
+                P.nx = -0.25;
+            }, tick(m) {
+                if (!fxOk(m)) return;
+                const h = m.station.head;
+                for (let i = 0; i < 2; i++) {
+                    if (Math.random() > 0.8) continue;
+                    const a = Math.random() * Math.PI * 2, rr = Math.random() * 0.16;
+                    fxx.drop(new THREE.Vector3(h.x + Math.cos(a) * rr, h.y, h.z + Math.sin(a) * rr), new THREE.Vector3((Math.random() - 0.5) * 0.5, -3.5 - Math.random() * 1.5, (Math.random() - 0.5) * 0.3), 0xbae6fd, 0.05);
+                }
+                if (Math.random() < 0.05) fxx.foam(worldOf(m.handR, 0, -0.05, 0.05), 1);
+            } },
+            brush_teeth: { label: 'Brushing teeth', tool: 'toothbrush', mount: 'R', rot: [-1.6, -1.2, 0], station: 'sink', anim(P, t, m) {
+                const s = Math.sin(t * 15);
+                P.shR = [-0.95, 0, -0.12 + s * 0.08];
+                P.elR = -2.25;
+                P.shL = [-0.6, 0, -0.08];
+                P.elL = -0.7;
+                P.sx = 0.15;
+                P.nx = -0.05 + Math.sin(t * 2) * 0.05;
+                P.hz = Math.sin(t * 2) * 0.03;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.08) return;
+                fxx.foam(worldOf(m.head, 0, 0.08, 0.14), 1);
+            } },
+            bbq: { label: 'Grilling', tool: 'spatula', mount: 'R', rot: [-1.2, 0, 0], hat: 'chefHat', station: 'grill', anim(P, t, m) {
+                const s = (t * 0.8) % 1;
+                const flick = s < 0.15 ? Math.sin(s / 0.15 * Math.PI) * 0.5 : 0;
+                P.shR = [-0.75 - flick, 0, 0.12];
+                P.elR = -0.9;
+                P.shL = [-0.3, 0, -0.25];
+                P.elL = -1.35;
+                P.sx = 0.16;
+                P.nx = 0.25;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.12) return;
+                const p = m.station.smoke.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.8, 0, (Math.random() - 0.5) * 0.3));
+                fx.smoke(p, new THREE.Vector3(0, 0.6, 0), 1, 0.9);
+            } },
+            iron: { label: 'Ironing', tool: 'iron', mount: 'R', rot: [-1.5, 0, 0], station: 'ironing', anim(P, t, m) {
+                const s = Math.sin(t * 2.4);
+                P.shR = [-0.7 - s * 0.22, 0, 0.1 + s * 0.12];
+                P.elR = -0.85 + s * 0.3;
+                P.shL = [-0.65, 0, -0.3];
+                P.elL = -0.7;
+                P.sx = 0.22;
+                P.nx = 0.32;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.04) return;
+                fx.smoke(worldOf(m.handR, 0, -0.1, 0.1), new THREE.Vector3(0, 0.5, 0), 1, 0.5);
+            } },
+            eat: { label: 'Lunch time', tool: 'chopsticks', mount: 'R', rot: [-1.1, 0, 0], station: 'table', hit: SEATED_HIT, anim(P, t, m) {
+                sitPose(P, -1.5, 1.5, 0.1);
+                const s = (t * 0.55) % 1;
+                const lift = s > 0.35 && s < 0.85 ? Math.sin((s - 0.35) / 0.5 * Math.PI) : 0;
+                P.shR = [-0.8 - lift * 0.5, 0, 0.15];
+                P.elR = -0.9 - lift * 1.25;
+                P.shL = [-0.7, 0, -0.18];
+                P.elL = -1.0;
+                P.sx = 0.25 - lift * 0.1;
+                P.nx = 0.3 - lift * 0.25;
+            } },
+            gaming: { label: 'Gaming', tool: 'console', mount: 'spread', spread: [-0.55, 0.03, 0.06], station: 'beanbag', hit: [[0, -0.05, 0.35], [0, 1.2, -0.05]], anim(P, t, m) {
+                sitPose(P, -1.95, 2.0, 0.2);
+                const lean = Math.sin(t * 1.4) * 0.16 + Math.sin(t * 3.7) * 0.05;
+                P.shL = [-0.85, 0, -0.2];
+                P.shR = [-0.85, 0, 0.2];
+                P.elL = -1.3 + Math.sin(t * 17) * 0.04;
+                P.elR = -1.3 + Math.cos(t * 19) * 0.04;
+                P.sz = lean;
+                P.sx = 0.15;
+                P.nx = 0.35;
+            } },
+            cycle: { label: 'Cycling', station: 'bike', hit: [[0, -0.35, 0.3], [0, 1.25, 0.25]], anim(P, t, m) {
+                const d = m.station && m.station.drive;
+                const ph = d ? d.roll * 0.55 : t * 4;
+                sitPose(P, -1.05, 1.0, 0.1);
+                P.hpL = [-1.0 + Math.sin(ph) * 0.42, -0.07];
+                P.knL = 1.1 + Math.cos(ph) * 0.55;
+                P.hpR = [-1.0 - Math.sin(ph) * 0.42, 0.07];
+                P.knR = 1.1 - Math.cos(ph) * 0.55;
+                P.sx = 0.5;
+                P.shL = [-1.0, 0, -0.2];
+                P.shR = [-1.0, 0, 0.2];
+                P.elL = P.elR = -0.3;
+                P.nx = -0.45;
+            } },
+            skate: { label: 'Skateboarding', station: 'board', anim(P, t, m) {
+                const d = m.station && m.station.drive;
+                const v = d ? d.v : 0;
+                squatLegs(P, 0.1);
+                P.y -= 0.06;
+                P.hpL[1] = -0.36;
+                P.hpR[1] = 0.36;
+                P.shL = [0.1, 0, -1.15 + Math.sin(t * 2) * 0.12];
+                P.shR = [0.1, 0, 1.15 + Math.cos(t * 2.3) * 0.12];
+                P.elL = P.elR = -0.3;
+                P.hz = clamp(-v * 0.1, -0.18, 0.18);
+                P.sz = -P.hz * 0.6;
+            } },
+            wash_car: { label: 'Car wash', tool: 'sponge', mount: 'R', station: 'carwash', anim(P, t, m) {
+                const a = t * 4;
+                P.shR = [-1.15 + Math.sin(a) * 0.3, 0, 0.25 + Math.cos(a) * 0.3];
+                P.elR = -0.45;
+                P.shL = [-0.2, 0, -0.35];
+                P.elL = -1.6;
+                P.sx = 0.3;
+                P.nx = 0.1;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.1) return;
+                fxx.foam(worldOf(m.handR, 0, -0.08, 0.06), 1);
+            } },
+            trampoline: { label: 'Trampoline', station: 'trampoline', move(m) {
+                const st = m.station;
+                if (!st) return;
+                const s = (m.animTime / 1.15) % 1;
+                m.root.position.y = st.base + 4 * st.jump * s * (1 - s);
+                const sag = s < 0.08 ? 1 - s / 0.08 : (s > 0.92 ? (s - 0.92) / 0.08 : 0);
+                st.mat.position.y = st.matY - sag * 0.15;
+            }, anim(P, t) {
+                const s = (t / 1.15) % 1;
+                const contact = s < 0.08 || s > 0.92;
+                if (contact) {
+                    squatLegs(P, 0.16);
+                    P.shL = [-0.4, 0, -0.3];
+                    P.shR = [-0.4, 0, 0.3];
+                    return;
+                }
+                const apex = Math.sin(s * Math.PI), trick = Math.floor(t / 1.15) % 3;
+                if (trick === 0) {
+                    P.shL = [0, 0, -2.7 * apex];
+                    P.shR = [0, 0, 2.7 * apex];
+                    P.hpL = [0, -0.35 * apex];
+                    P.hpR = [0, 0.35 * apex];
+                } else if (trick === 1) {
+                    P.hpL[0] = P.hpR[0] = -1.35 * apex;
+                    P.knL = P.knR = 2.1 * apex;
+                    P.shL = [-1.2 * apex, 0, -0.25];
+                    P.shR = [-1.2 * apex, 0, 0.25];
+                    P.elL = P.elR = -1.2 * apex;
+                } else {
+                    P.shL = [-2.9 * apex, 0, -0.2];
+                    P.shR = [-2.9 * apex, 0, 0.2];
+                    P.nx = -0.3 * apex;
+                }
+            }, release(m) {
+                if (m.station) m.station.mat.position.y = m.station.matY;
+            } },
+            hula_hoop: { label: 'Hula hoop', tool: 'hoop', mount: 'root', ground: true, anim(P, t, m) {
+                const a = t * 9;
+                P.hx = Math.sin(a) * 0.07;
+                P.hz = Math.cos(a) * 0.07;
+                P.sx = -P.hx * 1.3;
+                P.sz = -P.hz * 1.3;
+                P.shL = [0, 0, -1.45 + Math.sin(t * 3) * 0.1];
+                P.shR = [0, 0, 1.45 - Math.sin(t * 3) * 0.1];
+                P.elL = P.elR = -0.25;
+                P.knL = 0.12 + Math.max(0, Math.sin(a)) * 0.1;
+                P.knR = 0.12 + Math.max(0, -Math.sin(a)) * 0.1;
+                if (m.toolObj) {
+                    m.toolObj.position.set(Math.cos(a) * 0.12, 1.02 + Math.sin(a * 2) * 0.015, Math.sin(a) * 0.12);
+                    m.toolObj.rotation.set(0.28 + Math.sin(a) * 0.12, 0, -Math.cos(a) * 0.12);
+                }
+            } },
+            jump_rope: { label: 'Jump rope', tool: 'jumpRope', mount: 'root', pos: [0, 1.0, 0.16], ground: true, anim(P, t, m) {
+                const s = (t / 0.62) % 1;
+                const air = Math.max(0, Math.sin((s - 0.25) * 2 * Math.PI));
+                P.y += air * 0.12 - 0.03;
+                P.knL = P.knR = 0.12 + (1 - air) * 0.25;
+                P.hpL[0] = P.hpR[0] = -0.06 - (1 - air) * 0.1;
+                P.anL = P.anR = air * 0.35;
+                P.shL = [-0.3, 0, -0.42];
+                P.shR = [-0.3, 0, 0.42];
+                P.elL = P.elR = -0.85;
+                if (m.toolObj) m.toolObj.rotation.x = (s - 0.5) * Math.PI * 2;
+            } },
+            kite: { label: 'Flying a kite', tool: 'kiteReel', mount: 'R', ground: true, anim(P, t) {
+                P.shR = [-2.35 + Math.sin(t * 1.3) * 0.15, 0, 0.35];
+                P.elR = -0.3;
+                P.shL = [-1.0, 0, -0.2];
+                P.elL = -0.8;
+                P.nx = -0.45;
+                P.sy = Math.sin(t * 0.7) * 0.15;
+            }, setup(m) {
+                const k = new THREE.Group();
+                const col = randPick([0xef4444, 0x8b5cf6, 0x0ea5e9, 0xf59e0b]);
+                const sail = new THREE.Shape();
+                sail.moveTo(0, 0.62); sail.lineTo(0.42, 0.05); sail.lineTo(0, -0.62); sail.lineTo(-0.42, 0.05); sail.closePath();
+                k.add(mk(new THREE.ShapeGeometry(sail), stdMat(0xffffff, { map: Tex.stripes(col, 0xfacc15, 4, true), roughness: 0.6, side: THREE.DoubleSide })));
+                k.add(mk(new THREE.BoxGeometry(0.02, 1.24, 0.02), stdMat(0x7c5a2a), 0, 0, 0.01));
+                k.add(mk(new THREE.BoxGeometry(0.84, 0.02, 0.02), stdMat(0x7c5a2a), 0, 0.05, 0.01));
+                for (let i = 0; i < 4; i++) k.add(mk(new THREE.ConeGeometry(0.06, 0.12, 4), stdMat([0xef4444, 0xfacc15, 0x22c55e, 0x3b82f6][i], { roughness: 0.6 }), Math.sin(i) * 0.1, -0.75 - i * 0.28, 0, 0, 0, Math.PI / 2));
+                const side = m.root.position.x > 3 ? -1 : 1;
+                m.kite = { obj: k, base: new THREE.Vector3(m.root.position.x + side * 2.0, 7.2, -2.6), body: null };
+                k.position.copy(m.kite.base);
+                levelRoot.add(k);
+                const g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3));
+                m.kite.line = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xf8fafc, transparent: true, opacity: 0.8 }));
+                m.kite.line.frustumCulled = false;
+                levelRoot.add(m.kite.line);
+            }, tick(m) {
+                const k = m.kite;
+                if (!k || k.body) return;
+                const t = m.animTime;
+                k.obj.position.set(k.base.x + Math.sin(t * 0.7) * 0.6 + Math.sin(t * 1.9) * 0.15, k.base.y + Math.sin(t * 0.9) * 0.35, k.base.z);
+                k.obj.rotation.set(0, 0.2, Math.sin(t * 1.1) * 0.25);
+                const h = worldOf(m.handR, 0, -0.02, 0.05), p = worldOf(k.obj, 0, 0.05, 0);
+                const arr = k.line.geometry.attributes.position;
+                arr.setXYZ(0, h.x, h.y, h.z);
+                arr.setXYZ(1, p.x, p.y, p.z);
+                arr.needsUpdate = true;
+            }, release(m) {
+                const k = m.kite;
+                if (!k || k.body) return;
+                // String let go: the kite glides down on the breeze as a real (very draggy) body
+                k.line.visible = false;
+                k.body = makeBody({ mass: 0.15, shapes: [shapeBox(0.8, 1.2, 0.05)], position: k.obj.position, quaternion: k.obj.quaternion, group: GROUP.DEBRIS, mask: GROUP.STATIC | GROUP.PROP, linearDamping: 0.6, angularDamping: 0.6, sleepy: false });
+                k.body.airLift = 0.86;
+                k.body.wind = 0.6;
+                k.body.angularVelocity.set(0, 0.6, 1.2);
+                addLevelBody(k.body);
+                linkBody(k.body, k.obj);
+            } },
+            mow: { label: 'Mowing the lawn', tool: 'mower', mount: 'root', pos: [0, 0, 0.62], walk: 0.75, ground: true, anim(P) {
+                P.shL = [-0.85, 0, -0.12];
+                P.shR = [-0.85, 0, 0.12];
+                P.elL = P.elR = -0.35;
+                P.sx = 0.12;
+            }, tick(m) {
+                if (!fxOk(m) || Math.random() > 0.15 || !m.toolObj) return;
+                fxx.clippings(worldOf(m.toolObj, 0, 0.15, -0.35));
+            } },
+            vacuum: { label: 'Vacuuming', tool: 'vacuum', mount: 'root', pos: [0.18, 0, 0.5], walk: 0.55, ground: true, anim(P, t, m) {
+                const s = Math.sin(t * 5);
+                P.shR = [-0.75 - s * 0.15, 0, 0.1];
+                P.elR = -0.5 + s * 0.15;
+                P.shL = [0.1, 0, -0.15];
+                P.elL = -0.4;
+                P.sx = 0.1;
+                if (m.toolObj) m.toolObj.position.z = 0.5 + s * 0.06;
+            } },
+            mop: { label: 'Mopping', tool: 'mop', mount: 'R', rot: [1.15, 0, 0], walk: 0.4, ground: true, anim(P, t) { TASKS.sweep.anim(P, t * 0.8); } }
+        });
+
+        /* ---------- Stations: the set piece each new job happens at ---------- */
+        // build(r, x, w, out, theme) adds the set piece to the level and tells where / how the man works:
+        // { pos, facing, support, walkRange, climbRange, station (data the job animation uses), foot, onMan }
+        const stationProp = (spec, x, y, z, opts = {}) => new PhysProp(spec, new THREE.Vector3(x, y, z), opts);
+
+        function addPoolWater(x, z, inL, inD, surf, color = 0x38bdf8) {
+            const water = makeWater(inL, inD, surf - 0.08, color);
+            water.position.set(x, surf, z);
+            levelRoot.add(water);
+            addWaterZone({ x0: x - inL / 2, x1: x + inL / 2, z0: z - inD / 2, z1: z + inD / 2, y: surf });
+        }
+
+        const STATIONS = {
+            toilet: { w: 1.6, build(r, x) {
+                // Turned three-quarters so you see both the toilet and the man reading on it
+                const yaw = (r.chance(0.5) ? 1 : -1) * r.range(0.45, 0.65), z = -0.1;
+                const spec = PROPS.toilet(r);
+                stationProp(spec, x, 0, z, { static: true, rotY: yaw });
+                const pos = spec.seat.clone().applyAxisAngle(UP, yaw).add(new THREE.Vector3(x, 0, z));
+                pos.z = Math.min(pos.z, 0.02);
+                return { pos, facing: yaw, foot: [x - 0.8, x + 0.85, 1.7] };
+            } },
+            bath: { w: 1.7, build(r, x, w, out) {
+                const spec = PROPS.bathtub(r), zc = 0.5;
+                stationProp(spec, x, 0, zc, { static: true });
+                addPoolWater(x, zc, spec.inW, spec.inL, spec.waterY, 0x7dd3fc);
+                // bubble foam floating on the water
+                const foamM = stdMat(0xffffff, { roughness: 0.9 });
+                for (let i = 0; i < 18; i++) {
+                    const f = mk(new THREE.SphereGeometry(0.09 + r.next() * 0.1, 10, 8), foamM, x + r.range(-0.55, 0.55), spec.waterY + 0.02, zc + r.range(-0.95, 1.0), 0, 0, 0, false);
+                    f.scale.y = 0.55;
+                    levelRoot.add(f);
+                }
+                out.props.push(stationProp(PROPS.rubberDuck(r), x + 0.35, spec.waterY + 0.04, zc + 0.75));
+                return { pos: new THREE.Vector3(x, spec.floorY + 0.03, -0.25), facing: 0, station: { water: spec.waterY }, foot: [x - 0.75, x + 0.75, 1.1] };
+            } },
+            shower: { w: 1.5, build(r, x) {
+                const spec = PROPS.shower(r), z = -0.05;
+                stationProp(spec, x, 0, z, { static: true });
+                return { pos: new THREE.Vector3(x, spec.trayTop, 0), facing: r.range(-0.2, 0.2), station: { head: spec.head.clone().add(new THREE.Vector3(x, 0, z)) }, foot: [x - 0.7, x + 0.7, 4.1] };
+            } },
+            sink: { w: 1.3, build(r, x) {
+                stationProp(PROPS.sink(r), x, 0, 0.62, { static: true });
+                return { pos: new THREE.Vector3(x, 0, -0.08), facing: r.range(-0.15, 0.15), foot: [x - 0.6, x + 0.6, 1.6] };
+            } },
+            grill: { w: 1.7, build(r, x) {
+                const spec = PROPS.grill(r);
+                stationProp(spec, x, 0, 0.62, { static: true });
+                return { pos: new THREE.Vector3(x, 0, -0.1), facing: r.range(-0.15, 0.15), station: { smoke: spec.smoke.clone().add(new THREE.Vector3(x, 0, 0.62)) }, foot: [x - 0.85, x + 0.85, 1.7] };
+            } },
+            ironing: { w: 1.8, build(r, x) {
+                stationProp(PROPS.ironingBoard(r), x + 0.15, 0, 0.58, { static: true });
+                return { pos: new THREE.Vector3(x, 0, -0.1), facing: r.range(-0.12, 0.12), foot: [x - 0.75, x + 0.95, 1.4] };
+            } },
+            table: { w: 1.6, build(r, x) {
+                stationProp(PROPS.diningTable(r), x, 0, 0.66, { static: true });
+                stationProp(PROPS.chair(r), x, 0, -0.18, { static: true });
+                return { pos: new THREE.Vector3(x, 0.71, -0.05), facing: 0, foot: [x - 0.7, x + 0.7, 1.5] };
+            } },
+            beanbag: { w: 1.8, build(r, x) {
+                const spec = PROPS.beanbag(r);
+                stationProp(spec, x, 0, -0.1, { static: true });
+                return { pos: new THREE.Vector3(x, spec.seatY, 0.0), facing: r.range(-0.15, 0.15), foot: [x - 0.75, x + 1.0, 1.0] };
+            } },
+            bed: { w: 3.9, build(r, x) {
+                const side = r.chance(0.5) ? 1 : -1;
+                const spec = PROPS.bed(r, { side });
+                stationProp(spec, x, 0, 0, { static: true });
+                return { pos: new THREE.Vector3(x + side * 0.12, spec.mattTop, 0), facing: side * Math.PI / 2, foot: [x - 1.9, x + 1.9, 1.7] };
+            } },
+            lounger: { w: 3.4, build(r, x) {
+                const side = r.chance(0.5) ? 1 : -1;
+                const spec = PROPS.lounger(r, { side });
+                stationProp(spec, x, 0, 0, { static: true });
+                return { pos: spec.hip.clone().add(new THREE.Vector3(x, 0, 0)), facing: side * Math.PI / 2, foot: [x - 1.75, x + 1.75, 3.6] };
+            } },
+            mat: { w: 2.9, build(r, x) {
+                stationProp(PROPS.yogaMat(r), x, 0, 0, { static: true });
+                const side = r.chance(0.5) ? 1 : -1;
+                return { pos: new THREE.Vector3(x - side * 0.1, 0.04, 0), facing: side * Math.PI / 2, foot: [x - 1.4, x + 1.7, 1.2] };
+            } },
+            pool: { w: 4.9, build(r, x, w) {
+                const L = clamp(w - 0.25, 4.5, 5.6), D = 2.3, H = 1.0, surf = 0.82;
+                const spec = PROPS.pool(r, { L, D, H });
+                stationProp(spec, x, 0, 0, { static: true });
+                addPoolWater(x, 0, spec.inL, spec.inD, surf);
+                const range = Math.max(0.05, spec.inL / 2 - 1.75);
+                return { pos: new THREE.Vector3(x, surf - 0.13, 0), facing: Math.PI / 2, walkRange: [x - range, x + range], station: { water: surf }, foot: [x - L / 2, x + L / 2, 1.2] };
+            } },
+            ring: { w: 3.1, build(r, x, w, out) {
+                const L = 2.9, D = 2.3, H = 1.0, surf = 0.82;
+                const spec = PROPS.pool(r, { L, D, H });
+                stationProp(spec, x, 0, 0, { static: true });
+                addPoolWater(x, 0, spec.inL, spec.inD, surf);
+                const ring = stationProp(PROPS.swimRing(r), x, surf + 0.02, 0.05, { kinematic: true });
+                out.props.push(ring);
+                return { pos: new THREE.Vector3(x, surf - 0.06, 0.0), facing: r.range(-0.15, 0.15), support: { body: ring.body, ride: true }, onMan(m) { attachBob(ring, m); }, foot: [x - L / 2, x + L / 2, 1.2] };
+            } },
+            car: { w: 4.7, build(r, x, w, out) {
+                const spec = PROPS.car(r);
+                const range = Math.max(0.3, (w - spec.w - 0.1) / 2);
+                const sgn = r.chance(0.5) ? 1 : -1, yaw = sgn * Math.PI / 2;
+                const car = stationProp(spec, x, spec.originY, 0, { kinematic: true, rotY: yaw });
+                out.props.push(car);
+                const d = attachDrive(car, { mode: 'reverse', min: x - range, max: x + range, speed: 1.5, fwdSign: sgn, dir: sgn, wheels: spec.wheels, wheelR: spec.wheelR });
+                const pos = spec.seat.clone().applyAxisAngle(UP, yaw).add(new THREE.Vector3(x, spec.originY, 0));
+                return { pos, facing: yaw, support: { body: car.body, ride: true }, station: { drive: d, wheel: spec.steer }, onMan(m) { d.rider = m; }, foot: [x - range - spec.w / 2, x + range + spec.w / 2, 2.9] };
+            } },
+            carwash: { w: 4.6, build(r, x, w, out) {
+                const spec = PROPS.car(r);
+                const side = r.chance(0.5) ? 1 : -1;
+                stationProp(spec, x - side * 0.45, spec.originY, 0, { static: true, rotY: Math.PI / 2 });
+                out.props.push(spawnLooseProp(r, 'bucket', x + side * 2.0, 0, { z: 0.6 }));
+                return { pos: new THREE.Vector3(x + side * 1.75, 0, 0.12), facing: -side * 1.15, foot: [x - 2.4, x + 2.4, 1.9] };
+            } },
+            bike: { w: 3.3, build(r, x, w, out) {
+                const spec = PROPS.bicycle(r);
+                const range = Math.max(0.35, (w - 2.3) / 2);
+                const sgn = r.chance(0.5) ? 1 : -1, yaw = sgn * Math.PI / 2;
+                const bike = stationProp(spec, x, spec.originY, 0, { kinematic: true, rotY: yaw });
+                out.props.push(bike);
+                const d = attachDrive(bike, { mode: 'uturn', min: x - range, max: x + range, speed: 1.4, dir: sgn, turnTime: 1.0, wheels: spec.wheels, wheelR: spec.wheelR, crank: spec.crank, tip: 1.6 });
+                const pos = spec.seat.clone().applyAxisAngle(UP, yaw).add(new THREE.Vector3(x, spec.originY, 0));
+                return { pos, facing: yaw, support: { body: bike.body, ride: true }, station: { drive: d }, onMan(m) { d.rider = m; }, foot: [x - range - 1.1, x + range + 1.1, 2.6] };
+            } },
+            board: { w: 2.9, build(r, x, w, out) {
+                const spec = PROPS.skateboard(r);
+                const range = Math.max(0.4, (w - 1.6) / 2);
+                const board = stationProp(spec, x, spec.originY, 0, { kinematic: true });
+                out.props.push(board);
+                const d = attachDrive(board, { mode: 'reverse', axis: 'x', min: x - range, max: x + range, speed: 1.3, dir: r.chance(0.5) ? 1 : -1, wheels: spec.wheels, wheelR: spec.wheelR, wait: 0.35 });
+                return { pos: new THREE.Vector3(x, spec.deckTop, 0), facing: r.range(-0.15, 0.15), support: { body: board.body, ride: true }, station: { drive: d }, onMan(m) { d.rider = m; }, foot: [x - range - 0.8, x + range + 0.8, 3.4] };
+            } },
+            trampoline: { w: 2.4, build(r, x) {
+                const spec = PROPS.trampoline(r);
+                const p = stationProp(spec, x, 0, 0, { static: true });
+                const mat = spec.matMesh;
+                return { pos: new THREE.Vector3(x, spec.top, 0), facing: r.range(-0.2, 0.2), station: { base: spec.top, jump: 1.25, mat, matY: mat.position.y, prop: p }, foot: [x - 1.1, x + 1.1, 5.4] };
+            } },
+            wall: { w: 2.4, build(r, x) {
+                const spec = PROPS.climbWall(r), z = -0.62;
+                stationProp(spec, x, 0, z, { static: true });
+                const mat = PROPS.crashMat(r, { w: 2.4, d: 1.3 });
+                stationProp(mat, x, 0, 0.05, { static: true });
+                return { pos: new THREE.Vector3(x, mat.top, -0.04), facing: Math.PI, climbRange: [mat.top, mat.top + 2.3], station: { anchor: new THREE.Vector3(x, spec.top - 0.1, z + spec.front + 0.08) }, foot: [x - 1.2, x + 1.2, 5.6] };
+            } },
+            ladder: { w: 1.9, build(r, x, w, out, theme) {
+                const style = theme && theme.ladderStyle ? theme.ladderStyle : r.pick(['brick', 'wood', 'metal']);
+                const spec = PROPS.ladderTower(r, { style });
+                stationProp(spec, x, 0, -(spec.front + 0.36), { static: true });
+                return { pos: new THREE.Vector3(x, 0.02, -0.04), facing: Math.PI, climbRange: [0.02, 2.3], foot: [x - 0.9, x + 0.9, 5.5] };
+            } }
+        };
+
+        // A bucket of soapy water for the car wash
+        PROPS.bucket = (r) => {
+            const g = new THREE.Group();
+            g.add(mk(new THREE.CylinderGeometry(0.28, 0.22, 0.5, 18, 1, true), stdMat(r.pick([0x3b82f6, 0xef4444, 0xfacc15]), { roughness: 0.4, side: THREE.DoubleSide })));
+            g.add(mk(new THREE.CylinderGeometry(0.22, 0.22, 0.02, 18), stdMat(0x334155), 0, -0.24, 0));
+            const foam = mk(new THREE.SphereGeometry(0.27, 16, 8, 0, Math.PI * 2, 0, Math.PI / 2), stdMat(0xffffff, { roughness: 0.9 }), 0, 0.18, 0);
+            foam.scale.y = 0.4;
+            g.add(foam);
+            g.add(mk(new THREE.TorusGeometry(0.27, 0.012, 6, 16, Math.PI), SP.chrome(), 0, 0.25, 0));
+            return { mesh: g, shapes: [shapeCyl(0.28, 0.22, 0.5, 0, 0, 0, 12)], mass: 1.2, w: 0.56, h: 0.5, d: 0.56, surface: 'plastic', colors: [0x3b82f6, 0xffffff] };
+        };
+
+        // Platforms for the new rooms: washing machine, stacked crash pads
+        Object.assign(PROPS, {
+            washer(r, o = {}) {
+                const w = o.w || 1.0, h = o.h || 1.15, d = 0.95;
+                const g = new THREE.Group();
+                g.add(SP.rbox(w, h, d, 0.08, stdMat(0xf8fafc, { roughness: 0.3 }), 0, 0, 0));
+                g.add(mk(new THREE.TorusGeometry(0.28, 0.05, 10, 26), SP.chrome(), 0, -0.08, d / 2 + 0.01));
+                g.add(mk(new THREE.CircleGeometry(0.26, 24), stdMat(0x7dd3fc, { roughness: 0.05, metalness: 0.3, transparent: true, opacity: 0.8 }), 0, -0.08, d / 2 + 0.02));
+                g.add(mk(new THREE.BoxGeometry(w * 0.8, 0.12, 0.02), stdMat(0x334155, { roughness: 0.4 }), 0, h / 2 - 0.13, d / 2 + 0.01));
+                return { mesh: g, shapes: [shapeBox(w, h, d)], mass: 6, w, h, d, surface: 'metal', colors: [0xffffff, 0x7dd3fc] };
+            },
+            crashPad(r, o = {}) {
+                const w = o.w || 1.3, h = o.h || 0.5, d = o.d || 1.1;
+                const g = new THREE.Group();
+                g.add(SP.rbox(w, h, d, 0.1, stdMat(r.pick([0x2563eb, 0x0d9488, 0xdc2626, 0xf59e0b]), { roughness: 0.8 }), 0, 0, 0));
+                return { mesh: g, shapes: [shapeBox(w, h, d)], mass: 1.5, w, h, d, surface: 'soft', material: 'mat', colors: [0x2563eb, 0xffffff] };
+            }
+        });
+
+        Object.assign(Tex, {
+            // Plywood bouldering wall with bright painted holds (room backdrop)
+            climbHolds(repeat = [1, 1]) {
+                return this.get('climbholds', () => {
+                    const S = 256, c = this.canvas(S), x = c.getContext('2d');
+                    x.fillStyle = this.css(0xd6a46c);
+                    x.fillRect(0, 0, S, S);
+                    x.strokeStyle = 'rgba(90,55,20,0.35)';
+                    x.lineWidth = 2;
+                    for (let i = 1; i < 4; i++) {
+                        x.beginPath();
+                        x.moveTo(0, i * 64);
+                        x.lineTo(S, i * 64);
+                        x.moveTo(i * 64, 0);
+                        x.lineTo(i * 64, S);
+                        x.stroke();
+                    }
+                    const cols = ['#ef4444', '#22c55e', '#3b82f6', '#facc15', '#a855f7', '#f97316', '#ec4899'];
+                    for (let i = 0; i < 28; i++) {
+                        x.fillStyle = cols[i % cols.length];
+                        x.beginPath();
+                        x.ellipse(Math.random() * S, Math.random() * S, 6 + Math.random() * 7, 4 + Math.random() * 5, Math.random() * 3, 0, Math.PI * 2);
+                        x.fill();
+                    }
+                    this.speckle(x, S, S, 900, 0.06);
+                    return c;
+                }, repeat);
+            }
+        });
+        /* ============================================================================
+         * 14. TIME OF DAY, BACKDROPS & 22 LEVEL THEMES
          * ============================================================================ */
         const TOD = {
             day: { label: '', sun: 0xfff4e0, sunI: 1.35, sunPos: [-8, 18, 14], hemiSky: 0xd6ecff, hemiGround: 0x8f8370, hemiI: 0.72, fill: 0.3, exposure: 1.0, sky: ['#4f9cf0', '#9fd0ff', '#e8f6ff'], env: [0x8ec5ff, 0xeaf6ff, 0x9a8f7f], orb: 0xfff3c4 },
@@ -5745,14 +7421,16 @@
                 return Object.assign(s, { top: s.prop.body.position.y + 1.1 });
             },
             scaffold: (r, x, mw) => platStack(r, x, 'scaffold', 1, { w: Math.min(mw, 2.0), h: r.range(1.6, 2.6) }),
-            sandcastle: (r, x) => platStack(r, x, 'sandcastle', 1, {})
+            sandcastle: (r, x) => platStack(r, x, 'sandcastle', 1, {}),
+            washer: (r, x, mw) => platStack(r, x, 'washer', r.int(1, 2), { w: Math.min(mw, 1.0) }),
+            mats: (r, x, mw) => platStack(r, x, 'crashPad', r.int(1, 3), { w: Math.min(mw, 1.3) })
         };
 
         /* ---------- The 16 themes ---------- */
         const THEMES = [
             {
                 key: 'burger', name: 'Burger & Fries Frenzy', indoor: true,
-                tasks: ['wave', 'flip_pan', 'dance', 'coffee', 'phone', 'jacks'],
+                tasks: ['wave', 'flip_pan', 'dance', 'coffee', 'phone', 'jacks', 'eat'],
                 platforms: ['burger', 'table', 'crate', 'barrel', 'mug', 'ground'], extras: ['chicken', 'sodaCup', 'donut'],
                 env(c) {
                     const room = buildRoom({
@@ -5770,7 +7448,7 @@
             },
             {
                 key: 'gym', name: 'Iron Gym Workout', indoor: true,
-                tasks: ['barbell', 'curl', 'squat', 'jacks', 'dance'],
+                tasks: ['barbell', 'curl', 'squat', 'jacks', 'dance', 'pushups', 'jump_rope'],
                 platforms: ['plyo', 'bench', 'plyo', 'tires', 'ground'], extras: ['medBall', 'kettlebell', 'medBall'],
                 env(c) {
                     const room = buildRoom({
@@ -5786,8 +7464,8 @@
                 }
             },
             {
-                key: 'construction', name: 'Construction Site Mayhem', indoor: false,
-                tasks: ['hammer', 'jackhammer', 'shovel', 'carry_plank', 'saw', 'clipboard'],
+                key: 'construction', name: 'Construction Site Mayhem', indoor: false, ladderStyle: 'metal',
+                tasks: ['hammer', 'jackhammer', 'shovel', 'carry_plank', 'saw', 'clipboard', 'climb_ladder'],
                 platforms: ['scaffold', 'cinder', 'crate', 'barrel', 'ground', 'crateBarrel'], extras: ['cone', 'barrel', 'cardboard'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.dirt(shiftColor(0x9c7a55, c.hue * 0.3), [70, 70]), surface: 'ground', dust: 0xc8a982 }, c.tod);
@@ -5801,7 +7479,7 @@
             },
             {
                 key: 'bakery', name: 'Sweet Bakery Party', indoor: true,
-                tasks: ['roll_dough', 'flip_pan', 'coffee', 'dance', 'wave', 'read'],
+                tasks: ['roll_dough', 'flip_pan', 'coffee', 'dance', 'wave', 'read', 'eat'],
                 platforms: ['cake', 'cupcake', 'donuts', 'table', 'mug'], extras: ['donut', 'sodaCup', 'donut'],
                 env(c) {
                     const room = buildRoom({
@@ -5818,7 +7496,7 @@
             },
             {
                 key: 'circus', name: 'Circus Acrobat Showdown', indoor: true,
-                tasks: ['juggle', 'wave', 'dance', 'jacks', 'guitar'],
+                tasks: ['juggle', 'wave', 'dance', 'jacks', 'guitar', 'trampoline', 'cycle', 'hula_hoop'],
                 platforms: ['pedestal', 'pedestal', 'bigBall', 'crate'], extras: ['bigBall', 'cone'],
                 env(c) {
                     const room = buildRoom({
@@ -5834,7 +7512,7 @@
             },
             {
                 key: 'beach', name: 'Tropical Beach Party', indoor: false,
-                tasks: ['volleyball', 'surf', 'guitar', 'dance', 'coffee', 'fishing'],
+                tasks: ['volleyball', 'surf', 'guitar', 'dance', 'coffee', 'fishing', 'sunbathe', 'kite', 'float_ring'],
                 platforms: ['cooler', 'crate', 'woodBarrel', 'sandcastle', 'ground'], extras: ['bigBall', 'cooler'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.sand(shiftColor(0xf1d9a0, c.hue * 0.3), [70, 70]), surface: 'ground', dust: 0xf1d9a0 }, c.tod);
@@ -5848,8 +7526,8 @@
                 }
             },
             {
-                key: 'warehouse', name: 'Warehouse Rush', indoor: true,
-                tasks: ['carry_box', 'clipboard', 'sweep', 'phone', 'coffee'],
+                key: 'warehouse', name: 'Warehouse Rush', indoor: true, ladderStyle: 'metal',
+                tasks: ['carry_box', 'clipboard', 'sweep', 'phone', 'coffee', 'climb_ladder', 'mop'],
                 platforms: ['crate', 'cardboard', 'woodBarrel', 'barrel', 'ground', 'crateBarrel'], extras: ['cardboard', 'barrel', 'cardboard'],
                 env(c) {
                     const room = buildRoom({
@@ -5865,7 +7543,7 @@
             },
             {
                 key: 'farm', name: 'Sunny Farm Harvest', indoor: false,
-                tasks: ['pitchfork', 'watering', 'shovel', 'axe', 'wave'],
+                tasks: ['pitchfork', 'watering', 'shovel', 'axe', 'wave', 'mow'],
                 platforms: ['hay', 'hay', 'woodBarrel', 'crate', 'ground'], extras: ['pumpkin', 'pumpkin', 'hayBale'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.grass(shiftColor(0x6aab3e, c.hue * 0.4), [80, 80]), surface: 'ground', dust: 0xa58a5a }, c.tod);
@@ -5891,7 +7569,7 @@
             },
             {
                 key: 'office', name: 'City Office Overtime', indoor: true,
-                tasks: ['laptop', 'phone', 'coffee', 'read', 'dance'],
+                tasks: ['laptop', 'phone', 'coffee', 'read', 'dance', 'vacuum', 'gaming'],
                 platforms: ['desk', 'cabinet', 'shelf', 'crate', 'ground'], extras: ['cardboard', 'cardboard'],
                 env(c) {
                     const room = buildRoom({
@@ -5908,8 +7586,8 @@
                 }
             },
             {
-                key: 'harbor', name: 'Harbor Docks', indoor: false,
-                tasks: ['fishing', 'carry_box', 'binoculars', 'clipboard', 'wave'],
+                key: 'harbor', name: 'Harbor Docks', indoor: false, ladderStyle: 'wood',
+                tasks: ['fishing', 'carry_box', 'binoculars', 'clipboard', 'wave', 'climb_ladder'],
                 platforms: ['container', 'crate', 'barrel', 'woodBarrel', 'ground'], extras: ['barrel', 'woodBarrel'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.wood(shiftColor(0x8a6a4a, c.hue * 0.3), 8, false, [40, 40]), surface: 'wood', dust: 0xb08a62 }, c.tod);
@@ -5923,7 +7601,7 @@
             },
             {
                 key: 'desert', name: 'Desert Canyon Dig', indoor: false,
-                tasks: ['shovel', 'map', 'binoculars', 'guitar', 'wave'],
+                tasks: ['shovel', 'map', 'binoculars', 'guitar', 'wave', 'drive'],
                 platforms: ['rock', 'crate', 'woodBarrel', 'ground', 'rock'], extras: ['woodBarrel', 'crate'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.sand(shiftColor(0xe0a96d, c.hue * 0.3), [70, 70]), surface: 'ground', dust: 0xe0a96d }, c.tod);
@@ -5934,7 +7612,7 @@
             },
             {
                 key: 'club', name: 'Neon Night Club', indoor: true, hemi: 0xc4b5fd,
-                tasks: ['dj', 'dance', 'guitar', 'drum', 'jacks'],
+                tasks: ['dj', 'dance', 'guitar', 'drum', 'jacks', 'hula_hoop'],
                 platforms: ['speaker', 'djBooth', 'crate', 'speaker'], extras: ['speaker'],
                 env(c) {
                     const room = buildRoom({
@@ -5949,8 +7627,8 @@
                 }
             },
             {
-                key: 'forest', name: 'Lumberjack Forest', indoor: false,
-                tasks: ['axe', 'saw', 'carry_plank', 'coffee', 'binoculars'],
+                key: 'forest', name: 'Lumberjack Forest', indoor: false, ladderStyle: 'wood',
+                tasks: ['axe', 'saw', 'carry_plank', 'coffee', 'binoculars', 'climb_ladder', 'bbq'],
                 platforms: ['stump', 'crate', 'ground', 'woodBarrel', 'stump'], extras: ['log', 'log'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.grass(shiftColor(0x4f7d32, c.hue * 0.4), [80, 80]), surface: 'ground', dust: 0x8a6a4a }, c.tod);
@@ -5962,7 +7640,7 @@
             },
             {
                 key: 'garage', name: 'Auto Repair Garage', indoor: true,
-                tasks: ['wrench', 'sweep', 'carry_box', 'coffee', 'phone'],
+                tasks: ['wrench', 'sweep', 'carry_box', 'coffee', 'phone', 'drive', 'wash_car'],
                 platforms: ['tires', 'chest', 'barrel', 'cabinet', 'ground'], extras: ['tires', 'cone', 'barrel'],
                 env(c) {
                     const room = buildRoom({
@@ -5983,7 +7661,7 @@
             },
             {
                 key: 'rooftop', name: 'Rooftop City Skyline', indoor: false,
-                tasks: ['paint', 'phone', 'dance', 'guitar', 'binoculars'],
+                tasks: ['paint', 'phone', 'dance', 'guitar', 'binoculars', 'sunbathe', 'kite', 'bbq'],
                 platforms: ['ac', 'tank', 'crate', 'cinder', 'ground'], extras: ['cone', 'cardboard'],
                 env(c) {
                     buildOutdoor({ groundTex: Tex.concrete(shiftColor(0x9ca3af, c.hue * 0.3), [40, 40]), surface: 'stone', dust: 0xb8b2a8 }, c.tod);
@@ -5994,8 +7672,122 @@
                     decorClouds(c.r, 5);
                     if (c.tod === 'night') nightLights(0xffe3a3);
                 }
+            },
+            {
+                key: 'pool', name: 'Splash Pool Party', indoor: false,
+                tasks: ['swim', 'float_ring', 'sunbathe', 'shower', 'volleyball', 'dance', 'coffee'],
+                platforms: ['ground', 'cooler', 'crate', 'woodBarrel'], extras: ['bigBall', 'cooler', 'bigBall'],
+                env(c) {
+                    buildOutdoor({ groundTex: Tex.tiles(shiftColor(0xf1f5f9, c.hue), shiftColor(0xdbeafe, c.hue), 8, 0xb6c3d4, [40, 40]), surface: 'stone', dust: 0xe2e8f0, rough: 0.5 }, c.tod);
+                    decorHills(c.r, 0x6aa84f, 5);
+                    decorPalm(-12, -7, 1.3);
+                    decorPalm(-7.5, -8.5, 1.0);
+                    decorPalm(13, -6.5, 1.2);
+                    decorFence(-8.6, 0xf8fafc, -40, 40);
+                    decorBunting(8.6, -6.5, -10, 10, [0xf472b6, 0x22d3ee, 0xfacc15, 0x4ade80]);
+                    decorClouds(c.r, 5);
+                    if (c.tod === 'night') nightLights(0x7dd3fc);
+                }
+            },
+            {
+                key: 'street', name: 'Downtown Traffic', indoor: false,
+                tasks: ['drive', 'cycle', 'skate', 'wash_car', 'phone', 'coffee', 'sweep'],
+                platforms: ['ground', 'crate', 'barrel', 'bench', 'cardboard'], extras: ['cone', 'cone', 'cardboard'],
+                env(c) {
+                    const night = c.tod === 'night';
+                    buildOutdoor({ groundTex: Tex.concrete(shiftColor(0x52525b, c.hue * 0.3), [30, 30]), surface: 'stone', dust: 0x9ca3af, rough: 0.85 }, c.tod);
+                    const lineM = stdMat(0xfacc15, { roughness: 0.6 });
+                    for (let x = -30; x <= 30; x += 3) addDecor(mk(new THREE.BoxGeometry(1.6, 0.02, 0.16), lineM, x, 0.012, 2.1, 0, 0, 0, false));
+                    addDecor(mk(new THREE.BoxGeometry(90, 0.25, 4), stdMat(0xffffff, { map: Tex.concrete(0xb8b4ac, [40, 2]), roughness: 0.9 }), 0, 0.125, -6.6, 0, 0, 0, false));
+                    decorSkyline(c.r, -12, night, 14);
+                    decorSkyline(c.r, -36, night, 12);
+                    [-12, -2, 9].forEach((x) => decorLamp(x, -5.2, night));
+                    const tl = new THREE.Group();
+                    tl.add(mk(new THREE.CylinderGeometry(0.09, 0.12, 5, 10), stdMat(0x27272a, { metalness: 0.6, roughness: 0.4 }), 0, 2.5, 0));
+                    tl.add(mk(roundBoxGeo(0.5, 1.3, 0.4, 0.08), stdMat(0x111827, { roughness: 0.5 }), 0, 5.4, 0));
+                    [[0xef4444, 5.8], [0xfacc15, 5.4], [0x22c55e, 5.0]].forEach(([col, y]) => tl.add(mk(new THREE.CircleGeometry(0.14, 16), stdMat(col, { emissive: col, emissiveIntensity: 0.8 }), 0, y, 0.21)));
+                    tl.position.set(5.5, 0, -5.4);
+                    addDecor(tl);
+                    decorClouds(c.r, 4);
+                    if (night) nightLights(0xffe3a3);
+                }
+            },
+            {
+                key: 'bathroom', name: 'Bubble Bath Bathroom', indoor: true,
+                tasks: ['bath', 'toilet', 'shower', 'brush_teeth', 'mop', 'phone'],
+                platforms: ['washer', 'cabinet', 'crate', 'ground'], extras: ['bucket', 'cardboard'],
+                env(c) {
+                    const room = buildRoom({
+                        floorTex: Tex.tiles(shiftColor(0xffffff, c.hue), shiftColor(0x93c5fd, c.hue), 10, 0x94a3b8, [26, 26]),
+                        wallL: Tex.tiles(shiftColor(0xe0f2fe, c.hue), shiftColor(0xbae6fd, c.hue), 6, 0x93c5fd, [30, 20]),
+                        wallR: Tex.tiles(0xfdf2f8, 0xfbcfe8, 6, 0xf9a8d4, [30, 20]),
+                        floorSurface: 'stone', bg: 0xbae6fd, floorRough: 0.3
+                    });
+                    wallSign(room.left, 'SPLISH SPLASH', 20.5, 7.6, 7, 1.5, '#0c4a6e', '#7dd3fc');
+                    wallWindow(room.left, 13, 4.4, 3.6, 2.8, c.tod);
+                    wallPanel(room.right, -29, 4.6, 4.9, 3.5, stdMat(0xffffff, { roughness: 0.4 }));
+                    wallPanel(room.right, -29, 4.6, 4.5, 3.1, stdMat(0xdbeafe, { metalness: 0.6, roughness: 0.05, emissive: 0xbfdbfe, emissiveIntensity: 0.35 })).position.z = 0.07;
+                    wallPanel(room.right, -23.5, 3.2, 1.6, 2.4, stdMat(0xffffff, { map: Tex.stripes(0xf472b6, 0xffffff, 8, true), roughness: 0.9 }));
+                }
+            },
+            {
+                key: 'climbgym', name: 'Rock Climbing Gym', indoor: true, ladderStyle: 'wood',
+                tasks: ['climb_wall', 'climb_ladder', 'trampoline', 'pushups', 'jump_rope', 'squat'],
+                platforms: ['mats', 'plyo', 'bench', 'ground'], extras: ['medBall', 'kettlebell', 'medBall'],
+                env(c) {
+                    const room = buildRoom({
+                        floorTex: Tex.tiles(shiftColor(0x2563eb, c.hue), shiftColor(0x1d4ed8, c.hue), 4, 0x1e3a8a, [16, 16]),
+                        wallL: Tex.climbHolds([16, 10]),
+                        wallR: Tex.brick(shiftColor(0x7c8aa0, c.hue), 0x4b5563, [17, 11]),
+                        floorSurface: 'rubber', bg: 0x334155, floorRough: 0.9
+                    });
+                    wallSign(room.left, 'CLIMB ON!', 20.5, 7.6, 6, 1.5, '#111827', '#facc15');
+                    wallSign(room.right, 'NO FEAR', -29, 7.0, 4.5, 1.2, '#f8fafc', '#2563eb');
+                }
+            },
+            {
+                key: 'home', name: 'Lazy Sunday Home', indoor: true,
+                tasks: ['sleep', 'gaming', 'vacuum', 'eat', 'iron', 'read', 'phone'],
+                platforms: ['table', 'cabinet', 'shelf', 'ground'], extras: ['cardboard', 'bigBall'],
+                env(c) {
+                    const room = buildRoom({
+                        floorTex: Tex.wood(shiftColor(0xb07a45, c.hue * 0.4), 8, false, [12, 12]),
+                        wallL: Tex.wallpaper(shiftColor(0xfef3c7, c.hue), shiftColor(0xfde68a, c.hue), [24, 16]),
+                        wallR: Tex.wallpaper(shiftColor(0xdcfce7, c.hue), shiftColor(0xbbf7d0, c.hue), [24, 16]),
+                        floorSurface: 'wood', bg: 0xfde68a, floorRough: 0.55
+                    });
+                    wallSign(room.left, 'HOME SWEET HOME', 20.5, 7.6, 7.5, 1.4, '#7c2d12', '#fde68a');
+                    wallWindow(room.left, 13, 4.4, 4, 3, c.tod);
+                    wallWindow(room.left, 27.5, 4.4, 3.2, 3, c.tod);
+                    [[-31, 4.6, 0x60a5fa], [-27.6, 5.2, 0xf472b6], [-24.4, 4.4, 0x34d399]].forEach(([x, y, col]) => {
+                        wallPanel(room.right, x, y, 2.2, 1.6, stdMat(0x7c2d12, { roughness: 0.6 }));
+                        wallPanel(room.right, x, y, 1.8, 1.2, stdMat(col, { roughness: 0.7 })).position.z = 0.08;
+                    });
+                }
+            },
+            {
+                key: 'backyard', name: 'Backyard BBQ Bash', indoor: false,
+                tasks: ['bbq', 'mow', 'hula_hoop', 'kite', 'watering', 'jump_rope', 'sunbathe'],
+                platforms: ['ground', 'crate', 'woodBarrel', 'hay', 'cooler'], extras: ['pumpkin', 'bigBall', 'cooler'],
+                env(c) {
+                    const night = c.tod === 'night';
+                    buildOutdoor({ groundTex: Tex.grass(shiftColor(0x5fa83b, c.hue * 0.4), [80, 80]), surface: 'ground', dust: 0x8a7a5a }, c.tod);
+                    decorFence(-6.6, 0xb45309, -40, 40);
+                    decorBuilding(-12, -16, 16, 9, 8, 0xfca5a5, night);
+                    decorRoundTree(10, -10, 1.5);
+                    decorRoundTree(-21, -11, 1.8, 0x3f7f2e);
+                    decorHills(c.r, 0x5f9e3a, 5);
+                    decorBunting(8.4, -6.2, -9, 9, [0xef4444, 0xfacc15, 0x22c55e, 0x3b82f6]);
+                    decorClouds(c.r, 6);
+                    if (night) nightLights(0xffc46b);
+                }
             }
         ];
+
+        // New places are mixed in between the old ones, so new jobs turn up every couple of levels
+        const THEME_ORDER = ['burger', 'pool', 'gym', 'street', 'construction', 'bathroom', 'bakery', 'climbgym', 'circus', 'home', 'beach', 'backyard',
+            'warehouse', 'farm', 'snow', 'office', 'harbor', 'desert', 'club', 'forest', 'garage', 'rooftop'];
+        THEMES.sort((a, b) => THEME_ORDER.indexOf(a.key) - THEME_ORDER.indexOf(b.key));
 
         /* ============================================================================
          * 15. INFINITE LEVEL GENERATOR – level N always builds the same unique scene
@@ -6009,19 +7801,20 @@
             return { theme, lap, tod, title: theme.name + suffix + (lap >= 4 ? ` · Round ${lap + 1}` : '') };
         }
 
-        function buildLevel(n) {
+        function buildLevel(n, test = null) {
             const info = levelInfo(n);
-            const theme = info.theme;
+            const theme = (test && THEMES.find((t) => t.key === test.theme)) || info.theme;
             const r = new SeededRandom(n * 7919 + 1013);
             r.next();
             decorUpdaters.length = 0;
+            waterZones.length = 0;
             applyLighting(theme, info.tod);
             theme.env({ r, n, tod: info.tod, hue: info.lap === 0 ? 0 : r.pick([-0.05, -0.025, 0.025, 0.05]) });
-            const out = { men: [], props: [], glass: [], title: info.title, theme, tod: info.tod };
-            if (n === 1) {
+            const out = { men: [], props: [], glass: [], title: test ? theme.name : info.title, theme, tod: info.tod };
+            if (n === 1 && !test) {
                 buildLevelOne(r, out);
             } else {
-                buildProceduralLevel(r, n, theme, out);
+                buildProceduralLevel(r, n, theme, out, test && test.tasks);
             }
             return out;
         }
@@ -6053,53 +7846,76 @@
             out.props.push(spawnLooseProp(r, 'sodaCup', 6.4, 0));
         }
 
-        function buildProceduralLevel(r, n, theme, out) {
-            const count = clamp(2 + Math.floor((n - 1) / 4) + (r.chance(0.3) ? 1 : 0), 2, 6);
-            const useLeft = n >= 6 && r.chance(0.3);
-            const slots = [];
-            const xMin = -0.4, xMax = 7.8;
-            const rightCount = useLeft ? count - 1 : count;
-            const spacing = (xMax - xMin) / rightCount;
-            for (let i = 0; i < rightCount; i++) slots.push({ x: xMin + spacing * (i + 0.5) + r.range(-0.12, 0.12) * spacing, maxW: Math.max(0.85, spacing * 0.86), spacing });
-            if (useLeft) slots.push({ x: r.range(-7.6, -5.8), maxW: 1.3, spacing: 2.2, left: true });
+        // Floor a job needs: its set piece, or a platform / room to walk
+        function taskWidth(t) {
+            const T = TASKS[t];
+            if (T.station) return STATIONS[T.station].w;
+            return T.walk ? 2.0 : 1.3;
+        }
 
-            const tasks = r.shuffle(theme.tasks);
-            let taskIdx = 0;
-            const nextTask = (walkOk) => {
-                for (let k = 0; k < tasks.length; k++) {
-                    const t = tasks[(taskIdx + k) % tasks.length];
-                    if (!TASKS[t].walk || walkOk) {
-                        taskIdx = (taskIdx + k + 1) % tasks.length;
-                        return t;
-                    }
-                }
-                return 'wave';
-            };
+        function buildProceduralLevel(r, n, theme, out, forced = null) {
+            const count = forced ? forced.length : clamp(2 + Math.floor((n - 1) / 4) + (r.chance(0.3) ? 1 : 0), 2, 6);
+            const useLeft = !forced && n >= 6 && r.chance(0.3);
+            const xMin = -0.4, xMax = 7.8, span = xMax - xMin;
+            const rightCount = useLeft ? count - 1 : count;
+
+            // Jobs first: a big set piece (pool, car, bed…) is only chosen while it still fits
+            const jobs = forced ? forced.slice() : r.shuffle(theme.tasks);
+            const picked = [];
+            let used = 0;
+            for (let k = 0; picked.length < rightCount && k < jobs.length * 2; k++) {
+                const t = jobs[k % jobs.length];
+                if (!forced && used + taskWidth(t) > span) continue;
+                picked.push(t);
+                used += taskWidth(t);
+            }
+            // Slots left to right, sharing out the spare floor
+            const spare = Math.max(0, span - used) / Math.max(1, picked.length);
+            const slots = [];
+            let cursor = xMin;
+            picked.forEach((t) => {
+                const w = taskWidth(t) + spare;
+                const jitter = TASKS[t].station ? 0 : r.range(-0.12, 0.12) * Math.min(w, 2);
+                slots.push({ x: cursor + w / 2 + jitter, w, task: t });
+                cursor += w;
+            });
+            if (useLeft) {
+                const compact = jobs.filter((t) => !TASKS[t].walk && (!TASKS[t].station || STATIONS[TASKS[t].station].w <= 1.5));
+                slots.push({ x: r.range(-7.6, -5.8), w: 2.2, task: compact.length ? r.pick(compact) : 'wave', left: true });
+            }
 
             const platKinds = theme.platforms;
             const colors = r.shuffle(MAN_COLORS);
+            const stationFeet = [];
             slots.forEach((slot, i) => {
-                let kind = r.pick(platKinds);
-                if (kind === 'ground' && n < 3) kind = platKinds[0];
-                const plat = (P[kind] || P.crate)(r, slot.x, slot.maxW);
-                const wideTop = plat.w >= 2.4;
-                const walkOk = plat.ground || wideTop;
-                const task = nextTask(walkOk);
+                const task = slot.task, T = TASKS[task];
+                const appearance = makeAppearance(r, colors[i % colors.length]);
+                if (T.station) {
+                    const st = STATIONS[T.station].build(r, slot.x, slot.w, out, theme);
+                    stationFeet.push(st.foot);
+                    const man = new Man({ appearance, task, position: st.pos, facing: st.facing, support: st.support || null, walkRange: st.walkRange || null, climbRange: st.climbRange || null, station: st.station || null });
+                    if (st.onMan) st.onMan(man);
+                    out.men.push(man);
+                    return;
+                }
+                const onGround = T.walk || T.ground;
+                let kind = onGround ? 'ground' : r.pick(platKinds);
+                if (kind === 'ground' && n < 3 && !onGround) kind = platKinds[0];
+                const maxW = slot.left ? 1.3 : Math.max(0.85, slot.w * 0.86);
+                const plat = (P[kind] || P.crate)(r, slot.x, maxW);
                 let walkRange = null;
-                if (TASKS[task].walk) {
+                if (T.walk) {
                     walkRange = plat.ground
-                        ? [slot.x - slot.spacing * 0.42, slot.x + slot.spacing * 0.42]
+                        ? [slot.x - slot.w * 0.42, slot.x + slot.w * 0.42]
                         : [slot.x - plat.w / 2 + 0.45, slot.x + plat.w / 2 - 0.45];
                 }
-                const man = new Man({
-                    appearance: makeAppearance(r, colors[i % colors.length]),
-                    task,
+                out.men.push(new Man({
+                    appearance, task,
                     position: new THREE.Vector3(slot.x, plat.top, 0),
                     facing: slot.left ? 0.35 : -0.35 + r.range(-0.1, 0.1),
                     support: plat.support ? { body: plat.support } : null,
                     walkRange
-                });
-                out.men.push(man);
+                }));
             });
 
             // Glass boxes full of coins (sometimes), placed where you must aim for them
@@ -6116,6 +7932,7 @@
             // The men are big: a glass box or loose prop that would touch one slides sideways to the
             // nearest clear spot on its own side of the room (never removed, so coins and props stay the same)
             const taken = out.men.map((m) => m.workBox());
+            stationFeet.forEach(([x0, x1, top]) => taken.push(new THREE.Box3(new THREE.Vector3(x0, 0, -1.6), new THREE.Vector3(x1, top, 1.6))));
             const clearX = (x, hw, top, z0 = -hw, z1 = hw) => {
                 const near = taken.filter((b) => b.min.y < top && b.min.z < z1 && b.max.z > z0);
                 const free = (c) => near.every((b) => c + hw <= b.min.x || c - hw >= b.max.x);
@@ -6251,7 +8068,7 @@
             victoryShown: false,
             title: '',
 
-            load(n) {
+            load(n, test = null) {
                 coinSystem.bankAll();
                 bulletSystem.clear();
                 shells.length = 0;
@@ -6264,7 +8081,7 @@
                 Save.data.best = Math.max(Save.data.best, n);
                 Save.write();
                 Tex.epoch++;
-                const data = buildLevel(n);
+                const data = buildLevel(n, test);
                 this.men = data.men;
                 this.props = data.props;
                 this.glass = data.glass;
@@ -6757,7 +8574,7 @@
         });
 
         // Small debugging / automation hook
-        window.FlipShot = { Game, gun, world, Shop, perf, fire: fireWeapon, load: (n) => Game.load(n), save: Save };
+        window.FlipShot = { Game, gun, world, Shop, perf, fire: fireWeapon, load: (n) => Game.load(n), loadTest: (theme, tasks, n = 12) => Game.load(n, { theme, tasks }), save: Save };
 
         window.onload = function () {
             Game.load(Save.data.level || 1);
