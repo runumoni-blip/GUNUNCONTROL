@@ -1925,6 +1925,21 @@
             if (body && !pendingRemovals.includes(body)) pendingRemovals.push(body);
         }
 
+        // Sleeping bodies do not notice that the thing they lie on is gone, so wake them before it goes
+        function wakeAround(body, margin = 0.12) {
+            body.computeAABB();
+            const lo = body.aabb.lowerBound, hi = body.aabb.upperBound;
+            world.bodies.forEach((o) => {
+                if (o === body || o.type !== CANNON.Body.DYNAMIC || o.sleepState !== CANNON.Body.SLEEPING) return;
+                o.computeAABB();
+                const a = o.aabb.lowerBound, b = o.aabb.upperBound;
+                if (a.x < hi.x + margin && b.x > lo.x - margin && a.y < hi.y + margin && b.y > lo.y - margin && a.z < hi.z + margin && b.z > lo.z - margin) {
+                    if (o.man) o.man.calm = 0;   // he is about to fall: loose joints again
+                    o.wakeUp();
+                }
+            });
+        }
+
         function flushRemovals() {
             if (!pendingRemovals.length) return;
             pendingRemovals.forEach((b) => {
@@ -3356,7 +3371,7 @@
                     if (EXTRA_TOOLS[type]) piece = EXTRA_TOOLS[type](g, T) || piece;
                     break;
             }
-            return { obj: g, half: piece.half, center: piece.center, mass: piece.mass, surface: piece.surface, sphere: piece.sphere || 0, bouncy: !!piece.bouncy, parts: piece.parts || null };
+            return { obj: g, half: piece.half, center: piece.center, mass: piece.mass, surface: piece.surface, sphere: piece.sphere || 0, bouncy: !!piece.bouncy, parts: piece.parts || null, around: !!piece.around };
         }
 
         /* ============================================================================
@@ -4183,6 +4198,7 @@
                 this.animTime += dt;
                 if (this.dead) {
                     if (this.fishLine) this.fishLine.visible = false;
+                    this.settle(dt);
                     this.updateGoogly(dt);
                     this.updateSoft(dt);
                     return;
@@ -4237,6 +4253,38 @@
                     arr.setXYZ(1, bob.x, bob.y, bob.z);
                     arr.needsUpdate = true;
                 }
+            }
+
+            // One body part was touched or lost its support: the whole man reacts, not just that part,
+            // and he gets time to topple over before he may doze off again
+            rouse() {
+                this.calm = Math.min(this.calm || 0, 1);
+                Object.values(this.ragBodies).forEach((b) => {
+                    if (b.sleepState === CANNON.Body.SLEEPING) b.wakeUp();
+                });
+            }
+
+            // Once he lies there (chest hardly moving) his muscles go slack (calm 0 → 1): joints and limbs
+            // drop and lose their swing. After that (1 → 2) small twitches no longer keep him awake, so he
+            // comes to rest even wedged between a chair and a table. A real push starts it all over.
+            settle(dt) {
+                const { chest, pelvis } = this.ragBodies;
+                if (!chest || dt <= 0) return;
+                const slow = Math.max(chest.velocity.norm2(), pelvis.velocity.norm2()) < 1.4;
+                const calm = clamp((this.calm || 0) + (slow ? dt * 0.6 : -dt * 8), 0, 2);
+                if (calm === this.calm) return;
+                this.calm = calm;
+                const slack = Math.min(1, calm), doze = Math.max(0, calm - 1);
+                Object.values(this.ragBodies).forEach((b) => {
+                    b.linearDamping = lerp(0.04, 0.8, slack);
+                    b.angularDamping = lerp(0.4, 0.97, slack);
+                    b.sleepSpeedLimit = lerp(0.25, b.wet ? 0.5 : 1.5, doze);
+                });
+                // His tools too: a light board or broom under him must not keep trembling
+                this.dropped.forEach((b) => {
+                    b.angularDamping = lerp(0.2, 0.9, slack);
+                    b.sleepSpeedLimit = lerp(0.18, b.wet ? 0.4 : 1.2, doze);
+                });
             }
 
             // Should the man lose balance? (platform knocked over, falling or hit hard)
@@ -4343,7 +4391,8 @@
                     const part = hit.object.userData.part;
                     const body = this.ragBodies[part] || this.ragBodies.chest;
                     if (body) {
-                        body.wakeUp();
+                        this.calm = 0;   // limp and loose again, so the hit limb really swings
+                        this.rouse();
                         const J = Math.min(b.power * 0.6, body.mass * 12);
                         body.applyImpulse(new CANNON.Vec3(dir.x * J, dir.y * J + 0.5, 0), cVec(hit.point));
                     }
@@ -4415,10 +4464,11 @@
                     : info.sphere ? [shapeSphere(info.sphere * s)] : [shapeBox(info.half.x * 2 * s, info.half.y * 2 * s, info.half.z * 2 * s)];
                 const body = makeBody({
                     mass: info.mass, shapes, position: centerW, quaternion: wq, material: info.bouncy ? PMAT.bouncy : PMAT.prop,
-                    group: GROUP.DEBRIS, mask: GROUP.STATIC | GROUP.PROP | GROUP.RAG, sleepy: false, angularDamping: 0.2
+                    group: GROUP.DEBRIS, mask: GROUP.STATIC | GROUP.PROP | (info.around ? 0 : GROUP.RAG), sleepy: false, angularDamping: 0.2
                 });
-                body.velocity.set(vel.x, vel.y, vel.z);
-                body.angularVelocity.set((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+                const spin = info.around ? 1.5 : 8;
+                body.velocity.set(info.around ? vel.x * 0.2 : vel.x, info.around ? 0 : vel.y, info.around ? 0 : vel.z);
+                body.angularVelocity.set((Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin, (Math.random() - 0.5) * spin);
                 body.buoyancy = floatOf(info.surface);
                 addLevelBody(body);
                 linkBody(body, obj, info.center.clone().multiplyScalar(s));
@@ -4437,8 +4487,8 @@
 
                 // Tools (and the DJ's headphones) fly off as their own physics objects
                 const toolVel = new THREE.Vector3(baseVel.x * 1.2, baseVel.y + 1.5, baseVel.z);
-                this.toolParts.forEach((tp) => this.dropObject(tp.obj, tp, toolVel));
-                if (this.hat) this.dropObject(this.hat.obj, this.hat, new THREE.Vector3(baseVel.x * 0.8 + (Math.random() - 0.5), baseVel.y + 3, (Math.random() - 0.5)));
+                this.dropped = this.toolParts.map((tp) => this.dropObject(tp.obj, tp, toolVel));
+                if (this.hat) this.dropped.push(this.dropObject(this.hat.obj, this.hat, new THREE.Vector3(baseVel.x * 0.8 + (Math.random() - 0.5), baseVel.y + 3, (Math.random() - 0.5))));
 
                 Object.keys(this.segments).forEach((name) => {
                     const S = this.segments[name];
@@ -4457,6 +4507,8 @@
                     body.sleepSpeedLimit = 0.25;
                     body.sleepTimeLimit = 0.8;
                     body.manId = this.id;
+                    body.man = this;
+                    body.addEventListener('wakeup', () => this.rouse());
                     body.buoyancy = 1.5;  // cartoon men float high in pools and bathtubs
                     addLevelBody(body);
                     bodies[name] = body;
@@ -4954,6 +5006,7 @@
                 if (this.broken) return;
                 this.broken = true;
                 unregisterHittables(this);
+                wakeAround(this.body);
                 removeLevelBody(this.body);
                 const center = this.group.position.clone();
                 levelRoot.remove(this.group);
@@ -5871,7 +5924,8 @@
             hoop(g) {
                 const ring = mk(new THREE.TorusGeometry(0.5, 0.022, 8, 40), stdMat(0xffffff, { map: Tex.stripes(randPick([0xf43f5e, 0x8b5cf6, 0x06b6d4]), 0xfacc15, 12, true), roughness: 0.35 }), 0, 0, 0, Math.PI / 2, 0, 0);
                 g.add(ring);
-                return { half: new THREE.Vector3(0.5, 0.03, 0.5), center: new THREE.Vector3(0, 0, 0), mass: 0.2, surface: 'plastic' };
+                // he stands inside it, so it drops to the floor around his feet without pushing him
+                return { half: new THREE.Vector3(0.5, 0.03, 0.5), center: new THREE.Vector3(0, 0, 0), mass: 0.2, surface: 'plastic', around: true };
             },
             jumpRope(g) {
                 // A "U" of rope swung round the axis through both handles
@@ -5883,7 +5937,8 @@
                 const curve = new THREE.CatmullRomCurve3(pts);
                 g.add(mk(new THREE.TubeGeometry(curve, 48, 0.022, 6, false), stdMat(randPick([0xef4444, 0xec4899, 0xf97316, 0x22d3ee]), { roughness: 0.45 }), 0, 0, 0, 0, 0, 0, false));
                 [-1, 1].forEach((s) => g.add(mk(new THREE.CylinderGeometry(0.03, 0.03, 0.16, 10), stdMat(0xfacc15, { roughness: 0.4 }), s * hw, 0.04, 0)));
-                return { half: new THREE.Vector3(0.45, 0.55, 0.05), center: new THREE.Vector3(0, -0.55, 0), mass: 0.2, surface: 'soft' };
+                const parts = [[0.05, 1.1, 0.05, -hw, -0.55, 0], [0.05, 1.1, 0.05, hw, -0.55, 0], [2 * hw, 0.05, 0.05, 0, -R - 0.03, 0]];
+                return { half: new THREE.Vector3(0.45, 0.55, 0.05), center: new THREE.Vector3(0, -0.55, 0), mass: 0.2, surface: 'soft', parts };
             },
             kiteReel(g, T) {
                 g.add(mk(cylX(0.06, 0.06, 0.06, 16), stdMat(0xfacc15, { roughness: 0.5 }), 0, 0, 0.05));
@@ -6006,10 +6061,10 @@
                 const g = new THREE.Group();
                 const ring = mk(new THREE.TorusGeometry(0.5, 0.2, 14, 32), stdMat(0xffffff, { map: Tex.stripes(r.pick([0xf43f5e, 0xf97316, 0x22c55e, 0x8b5cf6]), 0xffffff, 8, false), roughness: 0.35 }), 0, 0, 0, Math.PI / 2, 0, 0);
                 g.add(ring);
-                // hollow middle: a ring of balls, so whoever sits in it is not inside the collider
+                // hollow middle: a smooth ring of balls, so whoever sits in it is not inside the collider
                 const shapes = [];
-                for (let i = 0; i < 8; i++) {
-                    const a = i / 8 * Math.PI * 2;
+                for (let i = 0; i < 14; i++) {
+                    const a = i / 14 * Math.PI * 2;
                     shapes.push(shapeSphere(0.2, Math.cos(a) * 0.5, 0, Math.sin(a) * 0.5));
                 }
                 return { mesh: g, shapes, mass: 0.6, w: 1.4, h: 0.4, d: 1.4, surface: 'rubber', buoyancy: 4, linearDamping: 0.2, angularDamping: 0.4, colors: [0xf43f5e, 0xffffff] };
@@ -6242,17 +6297,18 @@
             diningTable(r) {
                 const g = new THREE.Group();
                 const wood = stdMat(0xffffff, { map: Tex.wood(r.pick([0x9a6a3c, 0xc8955a, 0x6b4a2b]), 4, false, [1, 1]), roughness: 0.55 });
-                g.add(mk(new THREE.BoxGeometry(1.3, 0.08, 0.85), wood, 0, 1.0, 0));
-                [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([a, b]) => g.add(mk(new THREE.BoxGeometry(0.07, 0.96, 0.07), wood, a * 0.58, 0.48, b * 0.36)));
+                g.add(mk(new THREE.BoxGeometry(1.3, 0.08, 0.85), wood, 0, 1.07, 0));
+                const legs = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => [a * 0.58, b * 0.36]);
+                legs.forEach(([a, b]) => g.add(mk(new THREE.BoxGeometry(0.07, 1.03, 0.07), wood, a, 0.515, b)));
                 // noodle bowl, juice
                 const bowl = new THREE.SphereGeometry(0.2, 18, 10, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-                g.add(mk(bowl, stdMat(r.pick([0xef4444, 0x3b82f6, 0x22c55e]), { roughness: 0.25, side: THREE.DoubleSide }), 0, 1.25, -0.12));
-                const noodles = mk(new THREE.SphereGeometry(0.185, 16, 10), stdMat(0xfcd34d, { roughness: 0.75, bumpMap: Tex.noiseBump([2, 2]), bumpScale: 0.02 }), 0, 1.23, -0.12);
+                g.add(mk(bowl, stdMat(r.pick([0xef4444, 0x3b82f6, 0x22c55e]), { roughness: 0.25, side: THREE.DoubleSide }), 0, 1.32, -0.12));
+                const noodles = mk(new THREE.SphereGeometry(0.185, 16, 10), stdMat(0xfcd34d, { roughness: 0.75, bumpMap: Tex.noiseBump([2, 2]), bumpScale: 0.02 }), 0, 1.3, -0.12);
                 noodles.scale.set(1, 0.45, 1);
                 g.add(noodles);
-                g.add(mk(new THREE.CylinderGeometry(0.06, 0.05, 0.18, 12), stdMat(0xf97316, { roughness: 0.2 }), 0.42, 1.13, -0.05));
-                const shapes = [shapeBox(1.3, 0.08, 0.85, 0, 1.0, 0), shapeBox(1.2, 0.96, 0.08, 0, 0.48, -0.36)];
-                return { mesh: g, shapes, mass: 0, w: 1.3, h: 1.05, d: 0.85, surface: 'wood', colors: [0xc8955a, 0xfde68a] };
+                g.add(mk(new THREE.CylinderGeometry(0.06, 0.05, 0.18, 12), stdMat(0xf97316, { roughness: 0.2 }), 0.42, 1.2, -0.05));
+                const shapes = [shapeBox(1.3, 0.08, 0.85, 0, 1.07, 0)].concat(legs.map(([a, b]) => shapeBox(0.07, 1.03, 0.07, a, 0.515, b)));
+                return { mesh: g, shapes, mass: 0, w: 1.3, h: 1.12, d: 0.85, surface: 'wood', colors: [0xc8955a, 0xfde68a] };
             },
             chair(r) {
                 const g = new THREE.Group();
